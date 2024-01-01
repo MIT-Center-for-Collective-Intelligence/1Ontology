@@ -9,6 +9,7 @@ import { Box, Button, TextField, Typography } from "@mui/material";
 import { FirebaseError } from "firebase/app";
 import { useFormik } from "formik";
 import NextLink from "next/link";
+import { useSnackbar } from "notistack";
 import React, { ReactNode, useState } from "react";
 
 import * as yup from "yup";
@@ -20,6 +21,7 @@ interface SignInFormValues {
 
 const SignInPage: NextPageWithLayout = () => {
   const [, { handleError }] = useAuth();
+  const { enqueueSnackbar } = useSnackbar();
   const [isLoading, setIsLoading] = useState(false);
 
   const initialValues: SignInFormValues = {
@@ -40,6 +42,13 @@ const SignInPage: NextPageWithLayout = () => {
     try {
       setIsLoading(true);
       const returnR = await signIn(email, password);
+      if (!returnR.emailVerified) {
+        enqueueSnackbar("Please verify your email first.", {
+          variant: "error",
+          autoHideDuration: 10000,
+        });
+        setIsLoading(false);
+      }
     } catch (error) {
       const errorMessage = getFirebaseFriendlyError(error as FirebaseError);
       setIsLoading(false);
@@ -111,7 +120,7 @@ const SignInPage: NextPageWithLayout = () => {
           >
             LOG IN
           </LoadingButton>
-          <NextLink href={ROUTES.signIn} passHref>
+          <NextLink href={ROUTES.forgotPassword} passHref>
             <Button sx={{ my: "20px" }}>Forgot Password?</Button>
           </NextLink>
         </Box>
