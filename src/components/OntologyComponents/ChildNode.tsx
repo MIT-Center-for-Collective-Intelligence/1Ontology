@@ -10,7 +10,7 @@ The component accepts the following props:
 - `child`: An object representing the child node to be displayed.
 - `currentVisibleNode`: The currently visible node in the ontology.
 - `sx`: An object containing style properties to be applied to the component.
-- `type`: A string representing the type of the child node (e.g., "Specializations").
+- `type`: A string representing the type of the child node (e.g., "specializations").
 - `setCurrentVisibleNode`: A function to update the state of the currently visible node.
 - `setSnackbarMessage`: A function to display a message in a snackbar/notification.
 - `category`: A string representing the category of the child node.
@@ -45,7 +45,7 @@ The `ChildNode` component is used within a larger application that manages an on
   child={someChildNode}
   currentVisibleNode={currentNode}
   sx={{ margin: '10px' }}
-  type="Specializations"
+  type="specializations"
   setCurrentVisibleNode={handleSetCurrentVisibleNode}
   setSnackbarMessage={handleSetSnackbarMessage}
   category="SomeCategory"
@@ -112,15 +112,14 @@ const ChildNode = ({
     navigateToNode(child.id);
   };
   const removeChildNode = (nodeData: INode) => {
-    for (let type in nodeData.children) {
-      for (let category in nodeData.children[type] || {}) {
-        if ((nodeData.children[type][category] || []).length > 0) {
-          const subOntologyIdx = nodeData.children[type][category].findIndex(
-            (sub: any) => sub.id === nodeData.id
-          );
-          if (subOntologyIdx !== -1) {
-            nodeData.children[type][category].splice(subOntologyIdx, 1);
-          }
+    for (let category in nodeData.specializations || {}) {
+      if ((nodeData.specializations[category] || []).length > 0) {
+        const specializationIdx = nodeData.specializations[category].findIndex(
+          (specialization: { id: string; title: string }) =>
+            specialization.id === child.id
+        );
+        if (specializationIdx !== -1) {
+          nodeData.specializations[category].splice(specializationIdx, 1);
         }
       }
     }
@@ -128,13 +127,13 @@ const ChildNode = ({
   const deleteChildNode = async () => {
     try {
       const message =
-        type === "Specializations"
+        type === "specializations"
           ? "delete this node"
           : `remove this item from the list?`;
       if (
         await confirmIt(
           `Are you sure you want ${message}`,
-          `${type === "Specializations" ? "Delete" : "Remove"}`,
+          `${type === "specializations" ? "Delete" : "Remove"}`,
           "Keep"
         )
       ) {
@@ -142,20 +141,23 @@ const ChildNode = ({
           doc(collection(db, NODES), currentVisibleNode.id)
         );
         if (nodeDoc.exists()) {
-          const nodeData: any = nodeDoc.data();
-          const subOntologyIdx = (
-            nodeData?.children[type][category] || []
+          const nodeData = nodeDoc.data() as INode;
+          const specializationIdx = (
+            nodeData?.specializations[category] || []
           ).findIndex((sub: any) => sub.id === child.id);
-          if (subOntologyIdx !== -1) {
-            nodeData.children[type][category].splice(subOntologyIdx, 1);
+          if (specializationIdx !== -1) {
+            nodeData.specializations[category].splice(specializationIdx, 1);
           }
           const childDoc = await getDoc(doc(collection(db, NODES), child.id));
 
           if (childDoc.exists()) {
-            const childData = childDoc.data();
-            const parents = childData?.parents || [];
-            if (type === "Specializations") {
-              for (let parent of parents) {
+            const childData = childDoc.data() as INode;
+            const generalizations = childData?.generalizations || [];
+            //remove the node from the list of specializations of it's parents (generalizations)
+            if (type === "specializations") {
+              for (let { id: parent } of Object.values(
+                generalizations
+              ).flat()) {
                 const parentNodeDoc = await getDoc(
                   doc(collection(db, NODES), parent)
                 );
@@ -170,18 +172,18 @@ const ChildNode = ({
               }
             }
 
-            if (type === "Specializations") {
+            if (type === "specializations") {
               await updateDoc(childDoc.ref, { deleted: true });
             }
-            if (type !== "Specializations") {
+            /*if (type !== "specializations") {
               updateInheritance({
                 updatedNode: { ...nodeData, id: nodeDoc.id },
                 updatedField: type,
                 type: "children",
-                newValue: nodeData.children[type],
+                newValue: nodeData.specializations,
                 ancestorTitle: nodeData.title,
               });
-            }
+            } */
             recordLogs({
               action: "Deleted a field",
               field: childData.title,
@@ -193,24 +195,26 @@ const ChildNode = ({
         }
         // setCurrentVisibleNode((currentVisibleNode: any) => {
         //   const _openOntology: any = { ...currentVisibleNode };
-        //   const subOntologyIdx = _openOntology.children[type].findIndex((sub: any) => sub.id === child.id);
+        //   const subOntologyIdx = _openOntology.specializations.findIndex((sub: any) => sub.id === child.id);
         //   if (subOntologyIdx !== -1) {
-        //     _openOntology.children[type].splice(subOntologyIdx, 1);
+        //     _openOntology.specializations.splice(subOntologyIdx, 1);
         //   }
         //   return _openOntology;
         // });
       }
     } catch (error) {
       console.error(error);
+      await confirmIt(
+        `There is an issue with deleting the node, please try again.`,
+        `Ok`,
+        ""
+      );
     }
   };
 
   return (
     <Box key={child.id} sx={{ ...sx }}>
-      <Box
-        key={child.id}
-        style={{ display: "flex", alignItems: "center", marginBottom: "15px" }}
-      >
+      <Box key={child.id} style={{ display: "flex", alignItems: "center" }}>
         <Link
           underline="hover"
           onClick={handleNavigateToNode}
@@ -225,11 +229,7 @@ const ChildNode = ({
           {" "}
           {child.title}
         </Link>
-        <Tooltip title={"Delete"}>
-          <Button onClick={deleteChildNode} sx={{ ml: "5px" }}>
-            Delete
-          </Button>
-        </Tooltip>
+        <Button onClick={deleteChildNode}>Delete</Button>
       </Box>
 
       {ConfirmDialog}
