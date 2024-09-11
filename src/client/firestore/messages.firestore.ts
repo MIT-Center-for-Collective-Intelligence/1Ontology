@@ -2,11 +2,11 @@ import { IChat } from " @components/types/IChat";
 import {
   collection,
   Firestore,
-  limit,
+  //limit,
   onSnapshot,
-  orderBy,
+  //orderBy,
   query,
-  startAfter,
+  //startAfter,
   Unsubscribe,
   where,
 } from "firebase/firestore";
@@ -27,8 +27,8 @@ export const getMessagesSnapshot = (
   },
   callback: (changes: chatChange[]) => void
 ): Unsubscribe => {
-  const { nodeId, type, lastVisible } = data;
-  const pageSize = 15;
+  const { nodeId, type } = data;
+  //const pageSize = 15;
 
   const messagesRef = collection(db, "messages");
 
