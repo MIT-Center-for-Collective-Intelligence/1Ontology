@@ -1523630,35 +1523630,7 @@ function cosineSimilarity(vecA: number[], vecB: number[]) {
   return dot / (normA * normB);
 }
 
-async function embedText(text: string): Promise<number[]> {
-  try {
-    const response = await openai.embeddings.create({
-      model: "text-embedding-3-large",
-      input: text,
-    });
-    console.log(response);
-    return response.data[0].embedding;
-  } catch (error) {
-    console.error("Error creating embedding:", error);
-    throw error;
-  }
-}
 
-const sanitizeCollectionName = (title: string) => {
-  return (
-    title
-      .trim()
-      .replace(/\s+/g, "_")
-      .replace(/[^a-zA-Z0-9._-]/g, "")
-      .replace(/^[-_.]+/, "")
-      .replace(/[-_.]+$/, "")
-      .slice(0, 512) || "default_collection"
-  );
-};
-const embeddingFunction = new OpenAIEmbeddingFunction({
-  openai_api_key: process.env.MIT_CCI_API_KEY,
-  openai_model: "text-embedding-3-large",
-});
 const cors = Cors({
   origin: "*",
   methods: ["GET", "POST", "PUT", "DELETE"],
@@ -1523683,16 +1523655,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     await runMiddleware(req, res, cors);
 
-    let collectionName = "";
-    if (appName) {
-      collectionName = `ontology-${sanitizeCollectionName(appName)}`;
-    } else if (skillsFuture) {
-      collectionName = "ontology-skills";
-    } else {
-      collectionName = "ontology";
-    }
 
-    const client = new ChromaClient({ path: url });
+
 
     /*    const collection = await client.getOrCreateCollection({
       name: collectionName,
