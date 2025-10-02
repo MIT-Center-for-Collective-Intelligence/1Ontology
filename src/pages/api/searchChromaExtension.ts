@@ -1523668,7 +1523668,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     /* await collection.get({
       include: [IncludeEnum.Embeddings],
     }); */
-    console.log(storedNodes)
+
     let results: any[] = [];
     for (let node of storedNodes as any) {
       const similarity = cosineSimilarity(node.embedding, embeddedQuery);
@@ -1523681,7 +1523681,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     // Sort descending by similarity
     results.sort((a, b) => b.similarity - a.similarity);
-    console.log(query);
+
     // Take top N results
     const topResults = results.slice(0, resultsNum);
     console.log(topResults);
