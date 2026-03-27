@@ -9,7 +9,10 @@
   :root { --bg:#ffffff; --card:#f8f9fa; --accent:#e85d4a; --accent2:#f4a261; --accent3:#8b5cf6; --text:#1a1a1a; --muted:#6c757d; --border:#e9ecef; }
   .dark { --bg:#0a0a0f; --card:#111118; --accent:#e85d4a; --accent2:#f4a261; --accent3:#8b5cf6; --text:#e8e6e3; --muted:#8a8894; --border:rgba(255,255,255,0.06); }
   * { margin:0; padding:0; box-sizing:border-box; }
-  body { background:var(--bg); color:var(--text); font-family:'DM Sans',sans-serif; overflow-x:hidden; transition: background 0.3s, color 0.3s; }
+  html { scrollbar-width:none; -ms-overflow-style:none; }
+  html::-webkit-scrollbar { display:none; width:0; height:0; }
+  body { background:var(--bg); color:var(--text); font-family:'DM Sans',sans-serif; overflow-x:hidden; transition: background 0.3s, color 0.3s; scrollbar-width:none; -ms-overflow-style:none; }
+  body::-webkit-scrollbar { display:none; width:0; height:0; }
   .grain { position:fixed; inset:0; pointer-events:none; opacity:0.03; z-index:999; background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
 
   .theme-toggle { position:fixed; top:20px; right:20px; z-index:1000; background:var(--card); border:1px solid var(--border); border-radius:50%; width:50px; height:50px; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:20px; transition: background 0.3s, border 0.3s; }
@@ -103,7 +106,21 @@
 </style>
 </head>
 <body>
-<button class="theme-toggle" id="theme-toggle">🌙</button>
+<button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle theme"></button>
+<script>
+(function () {
+  try {
+    var stored = localStorage.getItem("preferred-theme");
+    var isDark = stored ? stored === "dark" : true;
+    if (isDark) document.body.classList.add("dark");
+    var btn = document.getElementById("theme-toggle");
+    if (btn) btn.textContent = document.body.classList.contains("dark") ? "☀️" : "🌙";
+  } catch (e) {
+    var b = document.getElementById("theme-toggle");
+    if (b) b.textContent = "🌙";
+  }
+})();
+</script>
 <div class="grain"></div>
 
 <section class="hero">
@@ -266,11 +283,15 @@ function showSlide(name){const slides=name==='ai'?aiSlides:robotSlides;const s=s
 function stepSlide(name,dir){const slides=name==='ai'?aiSlides:robotSlides;const s=state[name];s.idx=(s.idx+dir+slides.length)%slides.length;showSlide(name)}
 function togglePlay(name){const s=state[name];const btn=document.getElementById(name+'-play');if(s.playing){clearInterval(s.timer);s.playing=false;btn.textContent='▶'}else{s.playing=true;btn.textContent='⏸';s.timer=setInterval(()=>stepSlide(name,1),1200)}}
 showSlide('ai');showSlide('robot');
-// Theme toggle
+// Theme toggle — persisted in browser storage (localStorage / Chrome profile)
 const toggle = document.getElementById('theme-toggle');
 toggle.addEventListener('click', () => {
   document.body.classList.toggle('dark');
-  toggle.textContent = document.body.classList.contains('dark') ? '☀️' : '🌙';
+  var dark = document.body.classList.contains('dark');
+  toggle.textContent = dark ? '☀️' : '🌙';
+  try {
+    localStorage.setItem('preferred-theme', dark ? 'dark' : 'light');
+  } catch (e) {}
 });
 // Auto-play both on load
 setTimeout(()=>{togglePlay('ai');togglePlay('robot')},800);
