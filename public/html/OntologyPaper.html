@@ -80,6 +80,7 @@
 
   /* SLIDESHOW */
   .slideshow-card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:24px; margin-bottom:32px; transition: background 0.3s, border 0.3s; }
+  .slideshow-card--centered { max-width:548px; margin-left:auto; margin-right:auto; }
   .slideshow-container { position:relative; text-align:center; }
   .slideshow-container img { width:100%; max-width:500px; border-radius:8px; transition:opacity .4s; }
   .slideshow-controls { display:flex; align-items:center; justify-content:center; gap:16px; margin-top:16px; }
@@ -237,14 +238,10 @@
   </div>
 
   <!-- ANIMATED SLIDESHOWS: Temporal evolution -->
-  <div class="slideshow-duo" style="margin-top:32px">
-    <div class="slideshow-card">
+  <div style="margin-top:32px">
+    <div class="slideshow-card slideshow-card--centered">
       <div class="slideshow-title" style="color:var(--accent)">AI Software Applications Over Time</div>
       <div class="slideshow-container" id="ai-slideshow"><img id="ai-img" src="" alt="AI Sunburst"><div class="slideshow-controls"><button onclick="stepSlide('ai',-1)">◀</button><button class="slideshow-play" id="ai-play" onclick="togglePlay('ai')">▶</button><span class="slideshow-year" id="ai-year"></span><button onclick="stepSlide('ai',1)">▶</button></div></div>
-    </div>
-    <div class="slideshow-card">
-      <div class="slideshow-title" style="color:var(--accent3)">Robotic Systems Over Time</div>
-      <div class="slideshow-container" id="robot-slideshow"><img id="robot-img" src="" alt="Robot Sunburst"><div class="slideshow-controls"><button onclick="stepSlide('robot',-1)">◀</button><button class="slideshow-play" id="robot-play" onclick="togglePlay('robot')">▶</button><span class="slideshow-year" id="robot-year"></span><button onclick="stepSlide('robot',1)">▶</button></div></div>
     </div>
   </div>
 </section>
