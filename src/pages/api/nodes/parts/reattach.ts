@@ -15,6 +15,7 @@ import {
   buildGensForAttach,
   partsInheritanceEntry,
   partsNodes,
+  taggedPartsAndSource,
   toParts,
 } from "@components/lib/server/parts";
 import {
@@ -49,15 +50,9 @@ async function applyReattach(ctx: {
     throw new HttpError(400, "sourceId is not a generalization of this node");
   }
 
-  // A node that has never been through the model carries no ownership tags, so
-  // every part would read as owned and survive the reset. Establish ownership
-  // from the generalizations once; afterwards the stored tags are the truth.
-  const modeled =
-    nodeData.partsOverallSource !== undefined ||
-    oldParts.some((p) => !!p.inheritedFrom);
-  const tagged = modeled
-    ? oldParts
-    : derivePartsAndRef(oldParts, gens, { oldParts: [] }).parts;
+  // Bridge a node the model has not written yet (establish ownership tags),
+  // so untagged parts don't all read as owned and survive the reset.
+  const { tagged } = taggedPartsAndSource(nodeData, gens);
 
   // Reset onto the source, then re-derive: the reset list always matches, so the
   // node comes back attached with `sourceId` recorded as its stored choice.
