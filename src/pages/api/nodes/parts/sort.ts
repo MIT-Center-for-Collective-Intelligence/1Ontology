@@ -28,10 +28,12 @@ async function applySort(ctx: {
   nodeId: string;
   nodeData: INode;
   orderedIds: string[];
+  inheritedPartsDetails?: any[];
   uname?: string;
   appName?: string;
 }): Promise<{ ok: true; ref: string | null; parts: ICollection[] }> {
-  const { nodeId, nodeData, orderedIds, uname, appName } = ctx;
+  const { nodeId, nodeData, orderedIds, inheritedPartsDetails, uname, appName } =
+    ctx;
   const cache: NodeCache = new Map([[nodeId, nodeData]]);
 
   const oldPartsCol = asPartsCollections(nodeData.properties?.parts);
@@ -60,11 +62,19 @@ async function applySort(ctx: {
     nodeData.inheritance?.parts?.inheritanceType,
   );
 
-  await db.collection(NODES).doc(nodeId).update({
+  const nodeUpdates: Record<string, any> = {
     "properties.parts": toParts(newParts),
     "inheritance.parts": partsEntry,
     partsOverallSource: newSource,
-  });
+  };
+  // The "Switch To" pick rides along with its swap
+  if (Array.isArray(inheritedPartsDetails)) {
+    nodeUpdates.inheritedPartsDetails = inheritedPartsDetails.map((g) => ({
+      ...g,
+      createdAt: new Date(),
+    }));
+  }
+  await db.collection(NODES).doc(nodeId).update(nodeUpdates);
 
   if (uname) {
     await writeChangeLog({
@@ -96,6 +106,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     appName?: string;
     user?: any;
   };
+  const inheritedPartsDetails = Array.isArray(data.inheritedPartsDetails)
+    ? data.inheritedPartsDetails
+    : undefined;
   const { uname } = user?.userData || {};
 
   if (!nodeId || typeof nodeId !== "string") {
@@ -122,6 +135,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       nodeId,
       nodeData,
       orderedIds,
+      inheritedPartsDetails,
       uname,
       appName,
     });
