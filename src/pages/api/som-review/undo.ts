@@ -14,9 +14,10 @@ const handler = async (request: NextApiRequest, res: NextApiResponse) => {
     const data = reviewRequestData(req.body);
     const issueType = data.issueType as SomIssueType;
     const sessionId = typeof data.sessionId === "string" ? data.sessionId : "";
-    if (!sessionId)
-      return res.status(400).json({ error: "Missing sessionId" });
-    const dataset = getDataset();
+    if (!sessionId) return res.status(400).json({ error: "Missing sessionId" });
+    const dataset = getDataset(
+      typeof data.datasetId === "string" ? data.datasetId : undefined,
+    );
     if (!dataset.orderedIdsByIssue.has(issueType)) {
       return res.status(400).json({ error: "Unknown issue type" });
     }
