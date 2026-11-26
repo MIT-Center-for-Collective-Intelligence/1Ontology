@@ -169,6 +169,9 @@ export const PROPERTIES_TO_IMPROVE: { [nodeType: string]: string[] } | any = {
 export const MODEL = "o3";
 export const GEMINI_MODEL = "gemini-3.1-pro-preview";
 
+/** The only ontology exposed through the secret /explore/ link. */
+export const PUBLIC_ONTOLOGY_APP_ID = "final-hierarchy-with-o*net";
+
 export const ONTOLOGY_APPS: any = development
   ? [
       {
@@ -205,6 +208,11 @@ export const ONTOLOGY_APPS: any = development
       {
         id: "final-hierarchy-with-o*net",
         name: "Final Hierarchy with O*Net",
+        group: "main",
+      },
+      {
+        id: "final-hierarchy-and-development",
+        name: "Final Hierarchy and Development Version",
         group: "main",
       },
       {
@@ -245,6 +253,7 @@ export const ONTOLOGY_APPS: any = development
         id: "ontology-development-version",
         name: "Ontology - Development Version",
         type: "other",
+        group: "other",
       },
       /*   {
         id: "final-hierarchy-with-o*net-parts",
@@ -258,18 +267,18 @@ export const ONTOLOGY_APPS: any = development
         type: "other",
         group: "other",
       },
-      {
-        id: "onet-ontology",
-        name: "O*NET Ontology Including Tasks",
-        type: "other",
-        group: "other",
-      },
-      {
-        id: "onet-ontology-no-tasks",
-        name: "O*NET Ontology Excluding Tasks",
-        type: "other",
-        group: "other",
-      },
+      // {
+      //   id: "onet-ontology",
+      //   name: "O*NET Ontology Including Tasks",
+      //   type: "other",
+      //   group: "other",
+      // },
+      // {
+      //   id: "onet-ontology-no-tasks",
+      //   name: "O*NET Ontology Excluding Tasks",
+      //   type: "other",
+      //   group: "other",
+      // },
     ];
 
 export const SANDBOX_ONTOLOGY_APP_ID = "sandbox";

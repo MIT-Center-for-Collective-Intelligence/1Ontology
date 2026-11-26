@@ -17,7 +17,11 @@ import SearchIcon from "@mui/icons-material/Search";
 import CloseIcon from "@mui/icons-material/Close";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { development, SCROLL_BAR_STYLE } from "@components/lib/CONSTANTS";
+import { SCROLL_BAR_STYLE } from "@components/lib/CONSTANTS";
+import {
+  getBrowser,
+  getOperatingSystem,
+} from "@components/lib/firestoreClient/errors.firestore";
 import { Post } from "@components/lib/utils/Post";
 
 const SearchSideBar = ({
@@ -29,6 +33,7 @@ const SearchSideBar = ({
   isExperimentalSearch,
   onSearchChange,
   onFocusChange,
+  publicMode = false,
 }: {
   openSearchedNode: any;
   searchWithFuse: any;
@@ -38,6 +43,8 @@ const SearchSideBar = ({
   isExperimentalSearch: boolean;
   onSearchChange?: (value: string) => void;
   onFocusChange?: (focused: boolean) => void;
+  // Public-link visitors search through the token-gated public endpoint.
+  publicMode?: boolean;
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [isListOpen, setIsListOpen] = useState(false);
@@ -46,27 +53,39 @@ const SearchSideBar = ({
   const [loadingSearchResult, setLoadingSearchResult] = useState(false);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const selectOnMouseUpRef = useRef(false);
+  const pendingSelectRef = useRef(false);
   const [searchRefreshKey, setSearchRefreshKey] = useState(0);
   const [errorSearch, setErrorSearch] = useState(false);
 
   const theme = useTheme();
 
   const getSearchResults = (query: string) => {
-    return [];
+    return searchWithFuse?.(query)?.slice(0, 30) ?? [];
   };
 
-  const handleFocus = () => {
+  const handleFocus = (
+    event: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ) => {
+    event.currentTarget.select();
+    selectOnMouseUpRef.current = true;
+    pendingSelectRef.current = true;
     setIsFocused(true);
     if (onFocusChange) onFocusChange(true);
 
     if (searchQuery.trim() !== "") {
-      const freshResults = getSearchResults(searchQuery.trim());
-      if (freshResults.length === 0) {
-        setSearchQuery("");
-        setIsListOpen(!!lastSearches.length);
-      } else {
-        setSearchRefreshKey((prevKey) => prevKey + 1);
+      // Keep Chroma results visible; do not close the panel on refocus.
+      if (searchResults.length > 0) {
         setIsListOpen(true);
+      } else {
+        const freshResults = getSearchResults(searchQuery.trim());
+        if (freshResults.length === 0) {
+          setIsListOpen(!!lastSearches.length);
+        } else {
+          setSearchResults(freshResults);
+          setSearchRefreshKey((prevKey) => prevKey + 1);
+          setIsListOpen(true);
+        }
       }
     } else if (lastSearches.length > 0) {
       setIsListOpen(true);
@@ -75,6 +94,11 @@ const SearchSideBar = ({
     updateLastSearches();
   };
 
+  const handleMouseDown = () => {
+    if (document.activeElement === inputRef.current) {
+      selectOnMouseUpRef.current = false;
+    }
+  };
   const clearSearch = () => {
     setSearchQuery("");
     setIsListOpen(false);
@@ -136,27 +160,58 @@ const SearchSideBar = ({
     if (document.activeElement !== inputRef.current) {
       inputRef.current.focus({ preventScroll: true });
     }
-  }, [isFocused, searchQuery, isListOpen, loadingSearchResult]);
+
+    if (pendingSelectRef.current) {
+      inputRef.current.select();
+      pendingSelectRef.current = false;
+    }
+    // Intentionally omit loadingSearchResult: when a search finishes the input
+    // may be refocused, and that used to re-enter handleFocus and close the list.
+  }, [isFocused, searchQuery, isListOpen]);
 
   const searchQueryHandler = useCallback(async () => {
+    if (!searchQuery.trim()) return;
+
     try {
       setErrorSearch(false);
       setLoadingSearchResult(true);
-      const response: any = !development
-        ? await Post("/searchChroma", {
-            query: searchQuery,
-            appName: appName || null,
-            resultsNum: 100,
-          })
-        : { results: [] };
+      setIsListOpen(true);
+      setIsFocused(true);
+      if (onFocusChange) onFocusChange(true);
+
+      const fuseSearch = searchWithFuse?.(searchQuery) ?? [];
+      const response: any = await Post(publicMode ? "/public/search" : "/searchChroma", {
+        query: searchQuery,
+        appName: appName || null,
+        resultsNum: 100,
+        ...(publicMode
+          ? {
+              browser: getBrowser(),
+              operatingSystem: getOperatingSystem(),
+            }
+          : {}),
+      });
       const chromaResults: any[] = [...(response.results || [])];
-      setSearchResults(chromaResults);
+      const results =
+        chromaResults.length > 0
+          ? chromaResults
+          : fuseSearch.slice(0, 30);
+
+      setSearchResults(results);
+      setIsListOpen(true);
     } catch (error) {
       console.error(error);
+      setErrorSearch(true);
+      const fuseFallback = searchWithFuse?.(searchQuery)?.slice(0, 30) ?? [];
+      if (fuseFallback.length > 0) {
+        setSearchResults(fuseFallback);
+        setErrorSearch(false);
+        setIsListOpen(true);
+      }
     } finally {
       setLoadingSearchResult(false);
     }
-  }, [searchQuery, searchWithFuse, appName, isExperimentalSearch]);
+  }, [searchQuery, searchWithFuse, appName, onFocusChange, publicMode]);
 
   const onKeyDown = (event: any) => {
     if (event.key === "Enter") {
@@ -278,6 +333,7 @@ const SearchSideBar = ({
         value={searchQuery}
         onChange={handleInputChange}
         onFocus={handleFocus}
+/*         onMouseDown={handleMouseDown} */
         onKeyDown={onKeyDown}
         fullWidth
         slotProps={{

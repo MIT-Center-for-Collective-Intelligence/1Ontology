@@ -190,14 +190,23 @@ export async function batchGetNodesByIds(
 ): Promise<Record<string, INode>> {
   const out: Record<string, INode> = {};
   const unique = Array.from(new Set(ids.filter(Boolean)));
+  const chunks: string[][] = [];
   for (let i = 0; i < unique.length; i += DOC_ID_IN_LIMIT) {
-    const chunk = unique.slice(i, i + DOC_ID_IN_LIMIT);
-    const q = query(
-      collection(db, NODES),
-      where(documentId(), "in", chunk),
-      where("deleted", "==", false),
-    );
-    const snap = await getDocs(q);
+    chunks.push(unique.slice(i, i + DOC_ID_IN_LIMIT));
+  }
+
+  const snaps = await Promise.all(
+    chunks.map((chunk) =>
+      getDocs(
+        query(
+          collection(db, NODES),
+          where(documentId(), "in", chunk),
+          where("deleted", "==", false),
+        ),
+      ),
+    ),
+  );
+  for (const snap of snaps) {
     snap.forEach((d) => {
       const node = { id: d.id, ...d.data() } as INode;
       if (appName && node.appName !== appName) return;
@@ -263,6 +272,7 @@ function makeShallowChild(
     name: childNode.title,
     nodeType: childNode.nodeType,
     ...(childNode.unclassified && { unclassified: true }),
+    ...(childNode.oNetTask && { oNetTask: true }),
     // If the node has children, keep an empty array so react-arborist treats
     // it as an internal node and renders the chevron.
     children: lazy ? [] : undefined,
@@ -327,6 +337,7 @@ export function buildOneLevelFromSpecializations(
           category: true,
           children: collectionChildren,
           ...(node.unclassified && { unclassified: true }),
+          ...(node.oNetTask && { oNetTask: true }),
           ...(collectionRefs > 0 && collectionChildren.length === 0
             ? { hasUnresolvedChildren: true }
             : {}),
@@ -379,6 +390,7 @@ function buildSpineSegment(
       name: n.title,
       nodeType: n.nodeType,
       ...(n.unclassified && { unclassified: true }),
+      ...(n.oNetTask && { oNetTask: true }),
       children: leafLazy ? [] : undefined,
       hasUnresolvedChildren: leafLazy,
       outlineLoadChildren: leafLazy,
@@ -406,6 +418,7 @@ function buildSpineSegment(
     name: n.title,
     nodeType: n.nodeType,
     ...(n.unclassified && { unclassified: true }),
+    ...(n.oNetTask && { oNetTask: true }),
     children: [child],
     hasUnresolvedChildren: hasMore,
     outlineSpineOnly: hasMore,
@@ -494,6 +507,7 @@ export function buildPathTreeWithSiblings(
         name: node.title,
         nodeType: node.nodeType,
         ...(node.unclassified && { unclassified: true }),
+        ...(node.oNetTask && { oNetTask: true }),
         children: hasKids ? [] : undefined,
         hasUnresolvedChildren: hasKids,
         outlineLoadChildren: hasKids,
@@ -544,6 +558,7 @@ export function buildPathTreeWithSiblings(
       name: node.title,
       nodeType: node.nodeType,
       ...(node.unclassified && { unclassified: true }),
+      ...(node.oNetTask && { oNetTask: true }),
       children,
       hasUnresolvedChildren: true,
       outlineSpineOnly: false,

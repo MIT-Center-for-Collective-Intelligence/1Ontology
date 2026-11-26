@@ -20,6 +20,7 @@ TITLE_MODEL_COMPARISON = "Ontology_Title_Clarity_Testbed_2026-08-28/model-compar
 TITLE_MODEL_COMPARISON_JUDGE_RESULTS = "Ontology_Title_Clarity_Testbed_2026-08-28/model-comparison-2026-09-16/judge-results.json"
 TITLE_MODEL_COMPARISON_VERSION = "rob-very-short-prompt-model-comparison-2026-09-16-v1"
 TITLE_VALIDATION_PACKAGE = "src/lib/titleValidation/data/prepilot-v1.json"
+RELATIONSHIP_REVIEW_PACKAGE = "src/lib/relationshipReview/data/top-level-v1.json"
 MANIFESTS = {
     "ontology-title-testbed": ("ontology-title-two-route-testbed-2026-09-02-v6", 18, False,
         "d37949667f4efce3d7a16fec9ec04c95774aea8789cedba4d8a19d3d753f91ea"),
@@ -32,9 +33,28 @@ def gcloud(*args):
     return subprocess.check_output(["gcloud", *args, "--project", PROJECT, "--region", REGION], text=True)
 
 
+def read_bytes(url, open_url=None):
+    # New Cloud Run routes can briefly return 404 or time out during a read.
+    # Only GET reads use this helper; identity/hash checks and the conditional
+    # traffic update are never relaxed or retried here.
+    if not isinstance(url, str):
+        raise ValueError("Read-only readiness checks require a URL string")
+    opener = open_url or urllib.request.urlopen
+    for attempt in range(6):
+        try:
+            with opener(url, timeout=60) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if error.code not in (404, 502, 503, 504) or attempt == 5:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 5:
+                raise
+        time.sleep(min(15, 2 ** attempt))
+
+
 def read_release(origin):
-    with urllib.request.urlopen(origin + "/api/deployment", timeout=60) as response:
-        return json.load(response)
+    return json.loads(read_bytes(origin + "/api/deployment"))
 
 
 def title_model_comparison_release(root):
@@ -114,6 +134,43 @@ def validate_release(info, commit, build_id, revision):
         "bundleSha256": hashlib.sha256(staff_bytes).hexdigest(), "released": True}
     if info.get("humanTitleReview") != expected_staff:
         raise ValueError("The staff title-review pilot is missing, changed, or not enabled")
+    quick_bytes = (Path(__file__).resolve().parents[2] / "src/lib/titleValidation/data/quick-v1.json").read_bytes()
+    quick = json.loads(quick_bytes)
+    from quick_title_selection import selection_release
+    if info.get("quickTitleReview") != {"version":quick["version"],"initialRegular":25,"reservedRegular":75,"flagged":319,
+            "bundleSha256":hashlib.sha256(quick_bytes).hexdigest(),"released":True, **selection_release(quick_bytes)}:
+        raise ValueError("The quick title-review package is missing, changed, or not enabled")
+    from stage_source_title_package import validate as validate_source_pages
+    source_manifest = json.loads(Path(__file__).with_name("source-title-review-package.json").read_bytes())
+    source_bytes = (Path(__file__).resolve().parents[2] / "src/lib/titleValidation/data/source-pages-v2.json").read_bytes()
+    validate_source_pages(source_bytes, source_manifest)
+    if info.get("sourceTitleReview") != {k:v for k,v in source_manifest.items() if k != "gcsUri"}:
+        raise ValueError("The grouped title-review package is missing or changed")
+    from stage_title_followup_package import validate as validate_followup
+    followup_manifest = json.loads(Path(__file__).with_name("title-followup-package.json").read_bytes())
+    followup_raw = (Path(__file__).resolve().parents[2] / "src/lib/titleValidation/data/followup-batches-v1.json").read_bytes()
+    validate_followup(followup_raw, followup_manifest)
+    if info.get("titleFollowupReview") != {k:v for k,v in followup_manifest.items() if k != "gcsUri"}:
+        raise ValueError("The follow-up title-review batches are missing or changed")
+    relation_manifest = json.loads(Path(__file__).with_name("relationship-review-package.json").read_bytes())
+    directory = relation_manifest.get("directory", "")
+    if directory and not re.fullmatch(r"[a-z0-9-]+", directory):
+        raise ValueError("Unsafe relationship package directory")
+    relation_root = Path(__file__).resolve().parents[2] / "src/lib/relationshipReview/data" / directory
+    relation_bytes = (relation_root / ("dataset.json" if directory else "top-level-v1.json")).read_bytes()
+    relation = json.loads(relation_bytes)
+    expected_relation = {"version": relation["version"], "cases": len(relation["cases"]),
+        "model": relation["model"], "reasoning": relation["reasoning"],
+        "bundleSha256": hashlib.sha256(relation_bytes).hexdigest(), "sourceSha256": relation["sourceSha256"]}
+    presentation_bytes = (relation_root / "presentation.json").read_bytes()
+    presentation = json.loads(presentation_bytes)
+    expected_relation.update({"presentationVersion":presentation["version"],"selectedProposals":len(presentation["selectedCaseIds"]),"presentationSha256":hashlib.sha256(presentation_bytes).hexdigest()})
+    if len(relation["cases"]) != relation_manifest["cases"] or info.get("relationshipReview") != expected_relation:
+        raise ValueError("The relationship review proposals are missing, incomplete, or changed")
+    from stage_branch_package import read_manifest, release_identity
+    branch_manifest = read_manifest(Path(__file__).with_name("branch-review-package.json"))
+    if info.get("relationshipBranchReview") != release_identity(branch_manifest):
+        raise ValueError("The branch review public release identity is missing or changed")
 
 
 def verify_title_review_route(origin):
@@ -124,17 +181,15 @@ def verify_title_review_route(origin):
 
     legacy = origin + "/review/title-validation?workspace=practice"
     try:
-        with urllib.request.build_opener(NoRedirect()).open(legacy, timeout=60):
-            pass
+        read_bytes(legacy, urllib.request.build_opener(NoRedirect()).open)
     except urllib.error.HTTPError as error:
         if (error.code != 307 or urllib.parse.urljoin(legacy, error.headers.get("Location", ""))
                 != origin + "/review/title-validation"):
             raise ValueError("The earlier review link does not redirect to the team review") from error
     else:
         raise ValueError("The earlier review link must redirect to the team review")
-    for suffix in ("", "?workspace=practice"):
-        with urllib.request.urlopen(origin + "/review/title-validation" + suffix, timeout=60) as response:
-            html = response.read().decode("utf-8")
+    for suffix in ("", "?workspace=practice", "?workflow=earlier", "?set=flagged", "?qa=1"):
+        html = read_bytes(origin + "/review/title-validation" + suffix).decode("utf-8")
         if ("Human title review" not in html or '"preview":false' not in html
                 or '"practice":false' not in html):
             raise ValueError("Title review workspace is missing, mismatched, or exposes development mode")
@@ -150,6 +205,17 @@ def verify_title_review_route(origin):
                 continue
             raise ValueError("Unexpected anonymous title review response") from error
         raise ValueError("Anonymous title review access was accepted")
+    for action in ("quick-session", "quick-checkpoint", "quick-respond", "quick-manage", "quick-export",
+                   "quick-source-session", "quick-source-status", "quick-source-checkpoint", "quick-source-respond", "quick-source-export"):
+        request = urllib.request.Request(origin + "/api/som-review/title-validation/" + action,
+            data=b'{"previewReviewer":"preview-a","qa":true}', method="POST", headers={"Content-Type":"application/json"})
+        try:
+            urllib.request.urlopen(request, timeout=60)
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                continue
+            raise ValueError("Unexpected anonymous quick title review response") from error
+        raise ValueError("Anonymous quick title review access was accepted")
 
 
 def promote_if_current(commit, revision, api, main_head):
@@ -170,6 +236,77 @@ def promote_if_current(commit, revision, api, main_head):
                body={"name": SERVICE, "etag": service["etag"], "traffic": traffic})
 
 
+def verify_relationship_review_route(origin):
+    html = read_bytes(origin + "/review/relationships").decode("utf-8")
+    if "Activity relationship review" not in html or '"preview":false' not in html:
+        raise ValueError("Relationship review page is missing or exposes preview mode")
+    for action in ("session", "save", "trace", "evidence", "tom-feedback"):
+        request = urllib.request.Request(origin + "/api/som-review/relationships/" + action,
+            data=b'{"previewReviewer":"tom"}', method="POST", headers={"Content-Type":"application/json", "Origin":"https://ontology.mit.edu"})
+        try:
+            urllib.request.urlopen(request, timeout=60)
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                continue
+            raise ValueError("Unexpected anonymous relationship review response") from error
+        raise ValueError("Anonymous relationship review access was accepted")
+
+
+def verify_relationship_branch_review_route(origin):
+    # Read the public page and anonymous error boundaries, never private review data.
+    html = read_bytes(origin + "/review/relationships/branches").decode("utf-8")
+    if '"page":"/review/relationships/branches"' not in html or '"preview":true' in html:
+        raise ValueError("Branch review page is missing or exposes preview mode")
+    for action in ("branch-session", "branch-save", "branch-trace", "branch-context",
+                   "branch-peer-feedback", "branch-save-peer"):
+        request = urllib.request.Request(origin + "/api/som-review/relationships/" + action,
+            data=b'{"previewReviewer":"tom"}', method="POST",
+            headers={"Content-Type": "application/json", "Origin": "https://ontology.mit.edu"})
+        try:
+            with urllib.request.urlopen(request, timeout=60):
+                pass
+        except urllib.error.HTTPError as error:
+            try:
+                content_type = error.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if error.code != 401 or content_type != "application/json":
+                    raise ValueError("Unexpected anonymous branch review response")
+                raw = error.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError("Anonymous branch review error exceeds bounded size")
+                payload = json.loads(raw)
+                if (not isinstance(payload, dict) or set(payload) != {"error"}
+                        or not isinstance(payload["error"], str) or not payload["error"].strip()):
+                    raise ValueError("Anonymous branch review did not return error-only JSON")
+            except (json.JSONDecodeError, UnicodeDecodeError) as invalid:
+                raise ValueError("Anonymous branch review did not return valid error JSON") from invalid
+            finally:
+                error.close()
+            continue
+        raise ValueError("Anonymous branch review access was accepted")
+
+
+def verify_multi_source_title_review_route(origin):
+    page = "/review/multi-source-title-review"
+    html = read_bytes(origin + page).decode("utf-8")
+    if f'"page":"{page}"' not in html:
+        raise ValueError("Multi-source title review page is missing")
+    url = origin + "/api/som-review/multi-source-title-review"
+    for method in ("GET", "POST"):
+        request = urllib.request.Request(
+            url, method=method, data=b"{}" if method == "POST" else None,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60):
+                pass
+        except urllib.error.HTTPError as error:
+            with error:
+                if error.code == 401 and set(json.loads(error.read(4096))) == {"error"}:
+                    continue
+            raise ValueError("Unexpected anonymous multi-source review response") from error
+        raise ValueError("Anonymous multi-source review access was accepted")
+
+
 def main():
     commit, build_id, revision = sys.argv[1:]
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
@@ -181,6 +318,9 @@ def main():
         raise ValueError("The candidate tag no longer targets this build; do not promote")
     validate_release(read_release(candidates[0]["url"]), commit, build_id, revision)
     verify_title_review_route(candidates[0]["url"])
+    verify_relationship_review_route(candidates[0]["url"])
+    verify_relationship_branch_review_route(candidates[0]["url"])
+    verify_multi_source_title_review_route(candidates[0]["url"])
     token = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
     def api(resource, method="GET", body=None):
         request = urllib.request.Request("https://run.googleapis.com/v2/" + resource,
@@ -203,6 +343,9 @@ def main():
         raise RuntimeError("Conditional traffic promotion failed: " + str(operation["error"].get("code")))
     validate_release(read_release(service["status"]["url"]), commit, build_id, revision)
     verify_title_review_route(service["status"]["url"])
+    verify_relationship_review_route(service["status"]["url"])
+    verify_relationship_branch_review_route(service["status"]["url"])
+    verify_multi_source_title_review_route(service["status"]["url"])
     print(json.dumps({"productionVerified": True, "commit": commit, "revision": revision}), flush=True)
 
 

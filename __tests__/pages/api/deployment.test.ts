@@ -41,6 +41,13 @@ describe("public deployment identity", () => {
         }),
       ]);
       expect(info.packageSha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(info.sourceTitleReview).toEqual({
+        version: "source-title-review-20261020-v2",
+        pages: 366,
+        activities: 1370,
+        missingProposals: 7,
+        bundleSha256: "6010283fd843373bd7e232f78d422faf1fc35f4db855342518f1c73f088518b5",
+      });
       expect(info.humanTitleReview).toEqual({
         version: "human-title-prepilot-20261015-v1",
         cases: 5,
@@ -89,6 +96,38 @@ describe("public deployment identity", () => {
         bundleSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
         judgeResultsSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
       });
+      const relationshipManifest = JSON.parse(
+        fs.readFileSync(
+          path.join(
+            process.cwd(),
+            "scripts/deployment/relationship-review-package.json",
+          ),
+          "utf8",
+        ),
+      );
+      expect(info.relationshipReview).toEqual(
+        expect.objectContaining({
+          version: relationshipManifest.version,
+          cases: relationshipManifest.cases,
+          bundleSha256: relationshipManifest.bundleSha256,
+          presentationVersion: expect.any(String),
+          selectedProposals: expect.any(Number),
+          presentationSha256: relationshipManifest.presentationSha256,
+        }),
+      );
+      const branchManifest = JSON.parse(fs.readFileSync(
+        path.join(process.cwd(), "scripts/deployment/branch-review-package.json"), "utf8"));
+      expect(info.relationshipBranchReview).toEqual({
+        version: branchManifest.version,
+        families: branchManifest.families,
+        groups: branchManifest.groups,
+        bundleSha256: branchManifest.bundleSha256,
+        sourceSha256: branchManifest.sourceSha256,
+      });
+      const { gcsUri, ...followupManifest } = JSON.parse(fs.readFileSync(
+        path.join(process.cwd(), "scripts/deployment/title-followup-package.json"), "utf8"));
+      expect(info.titleFollowupReview).toEqual(followupManifest);
+      expect(JSON.stringify(info)).not.toContain(gcsUri);
       expect(Object.keys(info).sort()).toEqual([
         "buildId",
         "commit",
@@ -96,7 +135,12 @@ describe("public deployment identity", () => {
         "humanTitleReview",
         "latestTitlePromptStudy",
         "packageSha256",
+        "quickTitleReview",
+        "relationshipBranchReview",
+        "relationshipReview",
         "revision",
+        "sourceTitleReview",
+        "titleFollowupReview",
         "titleModelComparison",
         "titlePromptStudy",
       ]);

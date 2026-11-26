@@ -131,6 +131,7 @@ import {
 import { getDatabase, onValue, ref } from "firebase/database";
 
 import { recordLogs } from "@components/lib/utils/helpers";
+import { recordPublicViewLog } from "@components/lib/utils/recordPublicViewLog";
 import { pendingWrites } from "@components/lib/utils/pendingWrites";
 import { useHover } from "@components/lib/hooks/useHover";
 import { MemoizedToolbarSidebar } from "@components/components/Sidebar/ToolbarSidebar";
@@ -188,19 +189,40 @@ export const tokenize = (str: string) => {
   return tokens;
 };
 
+const PUBLIC_VIEWER_USER: any = {
+  userId: "",
+  uname: "",
+  fName: "",
+  lName: "",
+  email: "",
+  imageUrl: "",
+  claims: {},
+};
+
 const Ontology = ({
   appName,
   onOpenInNavigator,
   onFocusedTitleChange,
+  publicMode = false,
 }: {
   appName: string;
-  onOpenInNavigator?: (nodeId: string) => void;
+  // Read-only mode for the secret public link: no sign-in, no editing, no sidebar tools.
+  publicMode?: boolean;
+  onOpenInNavigator?: (
+    nodeId: string,
+    view?: "compass" | "sunburst"
+  ) => void;
   // Reported up to the parent component, which owns the <title> tag.
   onFocusedTitleChange?: (title: string | null) => void;
 }) => {
   const db = getFirestore();
   const rtdb = getDatabase();
-  const [{ emailVerified, user, isAuthInitialized }] = useAuth();
+  const [{ emailVerified, user: authUser, isAuthInitialized }] = useAuth();
+  // Public visitors have no user doc; give read-only views a minimal stand-in.
+  const user = useMemo(
+    () => authUser ?? (publicMode ? PUBLIC_VIEWER_USER : null),
+    [authUser, publicMode],
+  );
   const router = useRouter();
   const isMobile = useMediaQuery("(max-width:599px)", { noSsr: true });
   const [relatedNodes, setRelatedNodes] = useState<{ [id: string]: INode }>({});
@@ -272,8 +294,6 @@ const Ontology = ({
     null,
   );
   const [isLoadingOutline, setIsLoadingOutline] = useState<boolean>(true);
-  const [sidebarSearchValue, setSidebarSearchValue] = useState("");
-  const [isSidebarSearchFocused, setIsSidebarSearchFocused] = useState(false);
   const [isLoadingNodeDetails, setIsLoadingNodeDetails] = useState(false);
   const [navigationError, setNavigationError] = useState<{
     type: "not-found" | "wrong-app";
@@ -839,10 +859,16 @@ const Ontology = ({
 
   const handleViewChange = (event: any, newValue: number) => {
     setViewValue(newValue);
-    recordLogs({
+    const viewTypes = ["Outline", "Graph View"];
+    const entry = {
       action: "view change",
-      viewType: newValue === 0 ? "Tree View" : "Dag View",
-    });
+      viewType: viewTypes[newValue] || "Outline",
+    };
+    if (publicMode) {
+      void recordPublicViewLog(entry);
+    } else {
+      recordLogs(entry);
+    }
   };
 
   useEffect(() => {
@@ -1490,6 +1516,16 @@ const Ontology = ({
 
   // Function to update the user document with the current ontology path
   const openedANode = async (nodeId: string, nodeTitle?: string) => {
+    if (publicMode) {
+      if (nodeId) {
+        void recordPublicViewLog({
+          action: "Opened a node",
+          node: nodeId,
+          nodeTitle: nodeTitle || "",
+        });
+      }
+      return;
+    }
     if (!user) return;
     const userRef = doc(collection(db, USERS), user.uname);
     await setDoc(
@@ -1659,10 +1695,15 @@ const Ontology = ({
         setNavigationError(null); // Clear any error when navigating via graph
         setCurrentVisibleNode(node);
 
-        recordLogs({
+        const entry = {
           action: "opened dagre-view",
           itemClicked: node.id,
-        });
+        };
+        if (publicMode) {
+          void recordPublicViewLog(entry);
+        } else {
+          recordLogs(entry);
+        }
       }
 
       // If node wasn't in cache, fetch it in background
@@ -1684,7 +1725,7 @@ const Ontology = ({
         }
       }
     },
-    [relatedNodes, db, user, appName],
+    [relatedNodes, db, user, appName, publicMode],
   );
 
   // Function to handle opening node tree
@@ -1723,11 +1764,15 @@ const Ontology = ({
         setNavigationError(null); // Clear any error when navigating via tree
         setCurrentVisibleNode(node);
 
-        // Record logs for the action of clicking the tree-view
-        recordLogs({
+        const entry = {
           action: "clicked tree-view",
           itemClicked: node.id,
-        });
+        };
+        if (publicMode) {
+          void recordPublicViewLog(entry);
+        } else {
+          recordLogs(entry);
+        }
       }
 
       // If node wasn't in cache, fetch it in background
@@ -1749,7 +1794,7 @@ const Ontology = ({
         }
       }
     },
-    [relatedNodes, db, user, appName],
+    [relatedNodes, db, user, appName, publicMode],
   );
 
   // Function to retrieve main specializations from tree visualization data
@@ -1872,9 +1917,6 @@ const Ontology = ({
   const openSearchedNode = useCallback(
     (node: INode, searched = true) => {
       try {
-        // Clear outline tree filter (react-arborist `searchTerm`); leftover query
-        // from the search box would otherwise hide every outline row.
-        setSidebarSearchValue("");
         // Set the clicked node as the open currentVisibleNode
         // setCurrentVisibleNode(node);
 
@@ -1897,16 +1939,24 @@ const Ontology = ({
         // initializeExpanded(eachOntologyPath[node.id]);
         // Record the click action in logs
         if (searched) {
-          recordLogs({
-            action: "Search result clicked",
-            clicked: node.id,
-          });
+          if (publicMode) {
+            void recordPublicViewLog({
+              action: "Search result clicked",
+              clicked: node.id,
+              nodeTitle: node.title,
+            });
+          } else {
+            recordLogs({
+              action: "Search result clicked",
+              clicked: node.id,
+            });
+          }
         }
       } catch (error) {
         console.error(error);
       }
     },
-    [navigateToNode],
+    [navigateToNode, publicMode],
   );
 
   useEffect(() => {
@@ -1914,7 +1964,7 @@ const Ontology = ({
     const handleUserActivity = () => {
       const currentTime = Date.now();
 
-      if (user && user?.uname !== "ouhrac") {
+      if (user && !publicMode && user?.uname !== "ouhrac") {
         const timeSinceLastUpdate =
           lastUpdate !== null ? currentTime - lastUpdate || 0 : 60001;
         if (timeSinceLastUpdate >= 60000) {
@@ -1955,17 +2005,25 @@ const Ontology = ({
 
       if (elapsedMs > MAX_SESSION_MS) {
         const hoursOpen = Math.round(elapsedMs / (1000 * 60 * 60));
-        recordLogs({
-          type: "warning",
-          message: `Long session detected: ${hoursOpen} hours`,
-        });
+        const message = `Long session detected: ${hoursOpen} hours`;
+        if (publicMode) {
+          void recordPublicViewLog({
+            action: "Long session detected",
+            message,
+          });
+        } else {
+          recordLogs({
+            type: "warning",
+            message,
+          });
+        }
       }
     };
 
     const intervalId = setInterval(checkSessionAndDay, CHECK_INTERVAL_MS);
 
     return () => clearInterval(intervalId);
-  }, [setSnackbarMessage]);
+  }, [setSnackbarMessage, publicMode]);
 
   useEffect(() => {
     if (
@@ -2144,6 +2202,7 @@ const Ontology = ({
             </Typography>
           </Box>
 
+{!publicMode && (
           <IconButton
             onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
             sx={{
@@ -2154,6 +2213,7 @@ const Ontology = ({
           >
             <MenuIcon />
           </IconButton>
+          )}
         </Box>
       )}
 
@@ -2211,8 +2271,7 @@ const Ontology = ({
               updateLastSearches={updateLastSearches}
               appName={appName}
               isExperimentalSearch={isExperimentalSearch}
-              onSearchChange={(value) => setSidebarSearchValue(value)}
-              onFocusChange={setIsSidebarSearchFocused}
+              publicMode={publicMode}
             />
           </Box>
         </Box>
@@ -2241,7 +2300,7 @@ const Ontology = ({
                 : "rgba(0, 0, 0, 0.08)",
           }}
         >
-          {appName && (
+          {appName && !publicMode && (
             <Box
               sx={{
                 m: "10px",
@@ -2427,9 +2486,6 @@ const Ontology = ({
                     specializationNumsUnder={specializationNumsUnder}
                     nodesWithComments={nodesWithComments}
                     onOutlineNodeOpen={handleOutlineNodeOpen}
-                    searchTerm={
-                      isSidebarSearchFocused ? "" : sidebarSearchValue
-                    }
                   />
                 )}
               </>
@@ -2439,7 +2495,7 @@ const Ontology = ({
       )}
 
       {/* Mobile Sidebar Panel */}
-      {isMobile && (
+      {isMobile && !publicMode && (
         <Box
           sx={{
             position: "fixed",
@@ -2495,7 +2551,7 @@ const Ontology = ({
       )}
 
       {/* Mobile Sidebar Backdrop */}
-      {isMobile && mobileSidebarOpen && (
+      {isMobile && !publicMode && mobileSidebarOpen && (
         <Box
           onClick={() => setMobileSidebarOpen(false)}
           sx={{
@@ -2550,7 +2606,7 @@ const Ontology = ({
               }}
             >
               {" "}
-              {appName && (
+              {appName && !publicMode && (
                 <Box sx={{ m: "10px", mb: "0px", p: 0 }}>
                   <FormControl
                     variant="outlined"
@@ -2770,8 +2826,7 @@ const Ontology = ({
                 updateLastSearches={updateLastSearches}
                 appName={appName}
                 isExperimentalSearch={isExperimentalSearch}
-                onSearchChange={(value) => setSidebarSearchValue(value)}
-                onFocusChange={setIsSidebarSearchFocused}
+                publicMode={publicMode}
               />{" "}
               <Divider sx={{ borderBottomWidth: 1.5, borderColor: "gray" }} />
               <Tabs
@@ -2856,7 +2911,7 @@ const Ontology = ({
                   }}
                 />
                 <Tab
-                  label="Graph View"
+                  label="Graph"
                   {...a11yProps(1)}
                   sx={{
                     flex: 1,
@@ -2967,9 +3022,6 @@ const Ontology = ({
                       onExpandEllipsis={handleExpandEllipsis}
                       nodesWithComments={nodesWithComments}
                       onOutlineNodeOpen={handleOutlineNodeOpen}
-                      searchTerm={
-                        isSidebarSearchFocused ? "" : sidebarSearchValue
-                      }
                     />
                   )}
                 </Box>
@@ -3103,12 +3155,14 @@ const Ontology = ({
                   setEditableProperty={setEditableProperty}
                   onInstantTreeUpdate={handleInstantTreeUpdate}
                   nodesWithComments={nodesWithComments}
-                  onOpenInNavigator={onOpenInNavigator}
+                  onOpenInNavigator={publicMode ? undefined : onOpenInNavigator}
+                  readOnly={publicMode}
                 />
               )}
           </Box>
         </Section>
 
+        {!publicMode && (
         <MemoizedToolbarSidebar
           // isHovered={toolbarIsHovered}
           searchWithFuse={searchWithFuse}
@@ -3142,6 +3196,7 @@ const Ontology = ({
           isExperimentalSearch={isExperimentalSearch}
           setIsExperimentalSearch={setIsExperimentalSearch}
         />
+        )}
       </Container>
       {ConfirmDialog}
       <SneakMessage

@@ -26,6 +26,23 @@ import { FillFlexParent } from "./fill-flex-parent";
 import { findNode, removeNode } from "./treeUtils";
 import { userHasOntologyEditAccess } from "@components/lib/utils/helpers";
 import { useProposalIndex } from "../Review/ProposalIndexContext";
+import CopyTitleButton from "./CopyTitleButton";
+
+const COPY_BUTTON_CLASS = "outline-copy-button";
+
+const PULSE_ROW_SX = {
+  animation: "outline-row-pulse 900ms ease-out 2",
+  "@keyframes outline-row-pulse": {
+    "0%": {
+      boxShadow:
+        "inset 0 0 0 2px rgba(255, 138, 31, 0.95), inset 0 0 0 999px rgba(255, 138, 31, 0.18)",
+    },
+    "100%": {
+      boxShadow:
+        "inset 0 0 0 2px rgba(255, 138, 31, 0), inset 0 0 0 999px rgba(255, 138, 31, 0)",
+    },
+  },
+};
 
 const INDENT_STEP = 15;
 const INITIAL_LOAD_COUNT = 20;
@@ -61,6 +78,10 @@ function OutlineView({
   onOutlineNodeOpen,
   nodesWithComments = EMPTY_SET,
   searchTerm = "",
+  selectAlign = "auto",
+  showCopyButton = false,
+  expandAncestorCategories = true,
+  pulse = null,
 }: {
   treeViewData: any;
   setSnackbarMessage: any;
@@ -80,6 +101,11 @@ function OutlineView({
   onOutlineNodeOpen?: (node: NodeApi<PaginatedTreeData>) => Promise<void>;
   nodesWithComments?: Set<string>;
   searchTerm?: string;
+  selectAlign?: "auto" | "smart" | "center" | "end" | "start";
+  /** Shows a "copy title" button on hovered rows (and on the selected row). */
+  showCopyButton?: boolean;
+  expandAncestorCategories?: boolean;
+  pulse?: { nodeId: string; key: number } | null;
 }) {
   const db = getFirestore();
   const [{ user }] = useAuth();
@@ -450,6 +476,7 @@ function OutlineView({
           const ancestorId = path[i];
           tree.open(ancestorId);
 
+          if (!expandAncestorCategories) continue;
           // Best-effort: also expand categories for this ancestor if we can get the node API
           const ancestorNode = tree.get(ancestorId);
           if (ancestorNode?.children) {
@@ -465,8 +492,37 @@ function OutlineView({
       hasExpandedSuccessfully.current = true;
       pendingExpansionNodeId.current = null;
     },
-    [treeRef, nodePathIndex],
+    [treeRef, nodePathIndex, expandAncestorCategories],
   );
+
+
+  const alignRow = useCallback(
+    (treeId: string, align: NonNullable<typeof selectAlign>) => {
+      const tree = treeRef.current as any;
+      if (!tree) return;
+      if (align !== "center") {
+        tree.scrollTo(treeId, align);
+        return;
+      }
+      const index = tree.idToIndex?.[treeId];
+      const list = tree.list?.current;
+      if (index === undefined || !list) return;
+      const paddingTop = tree.props?.paddingTop ?? 0;
+      const rowTop = paddingTop + index * tree.rowHeight;
+      list.scrollTo(
+        Math.max(0, rowTop - (tree.height - tree.rowHeight) / 2),
+      );
+    },
+    [treeRef],
+  );
+
+  const lastPulseKeyRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!pulse || lastPulseKeyRef.current === pulse.key) return;
+    lastPulseKeyRef.current = pulse.key;
+    const path = nodePathIndex.get(pulse.nodeId)?.[0];
+    if (path) alignRow(path[path.length - 1], "center");
+  }, [pulse, nodePathIndex, alignRow]);
 
   // Track whether the last navigation attempt needs to wait for new treeData.
   const expansionPendingForTreeData = useRef(false);
@@ -530,8 +586,14 @@ function OutlineView({
         // Select the first occurrence found
         const treeId = paths[0][paths[0].length - 1];
         if (isNewNavigation) {
-          tree.select(treeId, { align: "auto" });
+          tree.select(treeId, { align: selectAlign });
           lastScrolledNodeIdRef.current = targetNodeId;
+          if (selectAlign !== "auto") {
+            // Align again once the list has rendered the rows just opened.
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => alignRow(treeId, selectAlign)),
+            );
+          }
         }
         expansionPendingForTreeData.current = false;
       } else {
@@ -554,6 +616,8 @@ function OutlineView({
     expandNodeById,
     findNodesByNodeId,
     treeData,
+    selectAlign,
+    alignRow,
   ]);
 
   // Retry expansion when tab becomes visible, window gains focus, or the URL
@@ -576,7 +640,7 @@ function OutlineView({
         if (tree && currentVisibleNode?.id) {
           const targetNodes = findNodesByNodeId(tree, currentVisibleNode.id);
           if (targetNodes.length > 0) {
-            tree.select(targetNodes[0].id, { align: "auto" });
+            tree.select(targetNodes[0].id, { align: selectAlign });
             lastScrolledNodeIdRef.current = currentVisibleNode.id;
           }
         }
@@ -608,7 +672,13 @@ function OutlineView({
       window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("hashchange", handleHashChange);
     };
-  }, [treeRef, expandNodeById, findNodesByNodeId, currentVisibleNode?.id]);
+  }, [
+    treeRef,
+    expandNodeById,
+    findNodesByNodeId,
+    currentVisibleNode?.id,
+    selectAlign,
+  ]);
 
   useEffect(() => {
     const tree = treeRef.current;
@@ -1086,8 +1156,15 @@ function OutlineView({
     const indentSize = Number.parseFloat(`${style.paddingLeft || 0}`);
     const inputRef = useRef<HTMLInputElement>(null);
     const isLoading = loadingStates.has(node.data.id);
+    // Category rows (collections) share their parent's nodeId, so they are not
+    // highlighted unless the row opts in (a category that is a node itself).
     const isActiveNode =
-      node.data.nodeId === currentVisibleNode?.id && !node.data.category;
+      node.data.nodeId === currentVisibleNode?.id &&
+      (!node.data.category || !!(node.data as any).highlightWhenActive);
+    const isPulsing =
+      !!pulse &&
+      node.data.nodeId === pulse.nodeId &&
+      (!node.data.category || !!(node.data as any).highlightWhenActive);
 
     if (node.data.isLoadingPlaceholder) {
       const width = node.data.id.endsWith("-1")
@@ -1241,6 +1318,19 @@ function OutlineView({
           [styles.activeNode]: isActiveNode,
         })}
         id={node.data.id}
+        sx={{
+          ...(showCopyButton
+            ? {
+                [`& .${COPY_BUTTON_CLASS}`]: {
+                  opacity: isActiveNode ? 1 : 0,
+                  transition: "opacity 120ms ease",
+                },
+                [`&:hover .${COPY_BUTTON_CLASS}, & .${COPY_BUTTON_CLASS}:focus-visible`]:
+                  { opacity: 1 },
+              }
+            : {}),
+          ...(isPulsing ? PULSE_ROW_SX : {}),
+        }}
       >
         <Box className={styles.indentLines}>
           {new Array(indentSize / INDENT_STEP).fill(0).map((_, index) => {
@@ -1277,6 +1367,8 @@ function OutlineView({
                 className={clsx(styles.nodeLabel, {
                   [styles.mutedLabel]: node.data.task || node.data.comments,
                   [styles.categoryLabel]: node.data.category,
+                  [styles.onetLabel]:
+                    !node.data.category && !!node.data.oNetTask,
                 })}
               >
                 <span className={styles.nodeTitle}>{node.data.name}</span>
@@ -1353,6 +1445,13 @@ function OutlineView({
                     {(node.data.actionAlternatives || []).join(", ")}
                   </Box>
                 )}
+                {showCopyButton && !node.data.isLoadMore && (
+                  <CopyTitleButton
+                    text={node.data.name}
+                    className={COPY_BUTTON_CLASS}
+                    sx={{ ml: 0.75, verticalAlign: "middle" }}
+                  />
+                )}
               </span>
             )}
           </span>
@@ -1360,7 +1459,7 @@ function OutlineView({
       </Box>
     );
   }
-
+// #078ded
   return (
     <Box className={styles.container}>
       {treeType !== "oNet" && userHasOntologyEditAccess(user, appName) && (
@@ -1483,14 +1582,19 @@ function OutlineView({
                   }
                   isTreeClickRef.current = true;
                   treeActivatedNodeIdRef.current = node.data.nodeId;
-                  onOpenNodesTree(node.data.nodeId, node.data.name);
+                  onOpenNodesTree(node.data.nodeId, node.data.name, node.data);
                   // Selecting a node should also expand it (and lazy-load children if needed).
                   if (!node.isOpen) {
                     ensureExpandedWithLazyLoad(node as any);
                   }
                 }}
-                disableDrag={!editEnabled}
-                disableDrop={!editEnabled}
+                disableDrag={(data: any) =>
+                  !editEnabled || !!data?.oNetTask
+                }
+                disableDrop={({ dragNodes }: any) =>
+                  !editEnabled ||
+                  dragNodes?.some((n: any) => !!n.data?.oNetTask)
+                }
                 // onScroll={}
                 // onMove={handleMove}
               >

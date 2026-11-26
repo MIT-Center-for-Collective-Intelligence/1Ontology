@@ -12,6 +12,11 @@ import {
 } from "../../lib/somReview/titlePromptStudyRelease";
 import { titleModelComparisonRelease } from "../../lib/somReview/titleModelComparisonRelease";
 import { titleValidationRelease } from "../../lib/titleValidation/release";
+import { quickTitleReviewRelease } from "../../lib/titleValidation/quickDataset";
+import { sourceTitleReviewRelease } from "../../lib/titleValidation/sourceDataset";
+import { followupTitleReviewRelease } from "../../lib/titleValidation/followupBatches";
+import { relationshipReviewRelease } from "../../lib/relationshipReview/release";
+import { relationshipBranchReviewRelease } from "../../lib/relationshipReview/branchRelease";
 
 // Public, read-only release identity. Never include runtime configuration or user data.
 export default function deployment(req: NextApiRequest, res: NextApiResponse) {
@@ -66,6 +71,11 @@ export default function deployment(req: NextApiRequest, res: NextApiResponse) {
       latestTitlePromptStudy: latestTitlePromptStudyRelease(),
       titleModelComparison: titleModelComparisonRelease(),
       humanTitleReview: titleValidationRelease(),
+      quickTitleReview: quickTitleReviewRelease(),
+      sourceTitleReview: sourceTitleReviewRelease(),
+      titleFollowupReview: followupTitleReviewRelease(),
+      relationshipReview: relationshipReviewRelease(),
+      relationshipBranchReview: relationshipBranchReviewRelease(),
     });
   } catch {
     return res

@@ -14,6 +14,7 @@ import {
   ValidationState,
 } from "./engine";
 import { localPreviewEnabled, withStudy } from "./repository";
+import { hasReviewNavigation } from "./reviewNavigation";
 import {
   newPracticeState,
   practiceRole,
@@ -29,13 +30,14 @@ const defaultStudyId = () =>
   process.env.TITLE_VALIDATION_STUDY_ID ||
   "human-title-review-prepilot-20261015-v1";
 const reviewerPreviewIds = ["preview-a", "preview-b", "preview-c"];
-interface Actor {
+export interface Actor {
   uid: string;
   label: string;
   canManage: boolean;
+  canUseReviewLinks?: boolean;
   preview: boolean;
 }
-async function actorFor(
+export async function actorFor(
   req: NextApiRequest,
   body: Record<string, unknown>,
 ): Promise<Actor> {
@@ -54,7 +56,13 @@ async function actorFor(
     const uid = String(body.previewReviewer || "preview-a");
     if (!reviewerPreviewIds.includes(uid))
       throw new TitleValidationError(400, "Unknown preview reviewer.");
-    return { uid, label: "Preview reviewer", canManage: true, preview: true };
+    return {
+      uid,
+      label: "Preview reviewer",
+      canManage: true,
+      canUseReviewLinks: true,
+      preview: true,
+    };
   }
   const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
   if (!token)
@@ -88,6 +96,12 @@ async function actorFor(
         .trim()
         .slice(0, 80) || "Reviewer",
     preview: false,
+    canUseReviewLinks:
+      hasReviewNavigation(user.uid) ||
+      (user.email_verified === true &&
+        ["oneweb@umich.edu", "oneman@mit.edu"].includes(
+          String(user.email || "").toLowerCase(),
+        )),
     canManage:
       user.titleValidationCoordinator === true ||
       uids.has(user.uid) ||
@@ -232,6 +246,11 @@ export async function titleValidationHandler(
       throw new TitleValidationError(
         403,
         "Open your private copy through the practice link.",
+      );
+    if (/^(quick-title-verification-|software-qa-quick-title-)/.test(id))
+      throw new TitleValidationError(
+        403,
+        "Use the direct-rating review for this study. Earlier-pilot actions cannot change it.",
       );
     if (
       !["session", "respond", "dashboard", "manage", "export"].includes(action)

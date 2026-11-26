@@ -1,7 +1,16 @@
 /** @jest-environment jsdom */
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import "@testing-library/jest-dom";
+jest.mock("../../../src/components/SomReview/ThemeModeToggle", () => () => (
+  <button>Use dark mode</button>
+));
 import HumanTitleValidation from "../../../src/components/SomReview/HumanTitleValidation";
 import TitleValidationPage, {
   getServerSideProps,
@@ -72,7 +81,15 @@ test("the old practice bookmark redirects to the team flow without carrying old 
         socket: { remoteAddress: "127.0.0.1" },
       },
     } as never),
-  ).toEqual({ props: { preview: false, practice: false } });
+  ).toEqual({
+    props: {
+      preview: false,
+      practice: false,
+      earlier: false,
+      flagged: false,
+      qa: false,
+    },
+  });
 });
 test("the signed-in page waits for restored authentication before requesting a session", async () => {
   jest
@@ -81,7 +98,7 @@ test("the signed-in page waits for restored authentication before requesting a s
       { isAuthInitialized: false, isAuthenticated: false },
     ] as never);
   jest.mocked(Post).mockResolvedValue({ ...session(), preview: false });
-  const view = render(<TitleValidationPage preview={false} />);
+  const view = render(<TitleValidationPage preview={false} earlier />);
   expect(screen.getByRole("status")).toHaveTextContent("Loading your account");
   expect(Post).not.toHaveBeenCalled();
   jest
@@ -89,14 +106,14 @@ test("the signed-in page waits for restored authentication before requesting a s
     .mockReturnValue([
       { isAuthInitialized: true, isAuthenticated: false },
     ] as never);
-  view.rerender(<TitleValidationPage preview={false} />);
+  view.rerender(<TitleValidationPage preview={false} earlier />);
   expect(Post).not.toHaveBeenCalled();
   jest
     .mocked(useAuth)
     .mockReturnValue([
       { isAuthInitialized: true, isAuthenticated: true },
     ] as never);
-  view.rerender(<TitleValidationPage preview={false} />);
+  view.rerender(<TitleValidationPage preview={false} earlier />);
   await screen.findByText("Write Report");
   expect(Post).toHaveBeenCalledTimes(1);
 });
@@ -257,7 +274,7 @@ test.each([false, true])(
       confidence: 4,
       notes: "My earlier comparison",
       activeTimeMs: 20000,
-      paused: false,
+      paused: true,
       ...(pending ? { pendingSubmission: submission } : {}),
     });
     localStorage.setItem(oldKey, saved);
@@ -404,18 +421,97 @@ test("moving to another task does not copy the previous answer into its draft", 
       .every(([, value]) => !value.includes("Old draft must not leak")),
   ).toBe(true);
 });
-test("pausing hides the task content", async () => {
+test("a legacy paused draft reopens with its answers intact and no pause controls", async () => {
+  const key = "human-title-validation/study/unique-reviewer-a/create/c1";
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      key,
+      paused: true,
+      decision: "clarify",
+      titles: ["Write Annual Report"],
+      confidence: 3,
+      notes: "Working note",
+      activeTimeMs: 12300,
+    }),
+  );
   global.fetch = jest.fn(() => respond(session())) as jest.Mock;
-  render(<HumanTitleValidation preview />);
+  const view = render(<HumanTitleValidation preview />);
   await screen.findByText("Write Report");
-  fireEvent.click(screen.getByRole("button", { name: "Pause review" }));
+  expect(screen.getByLabelText("Your title")).toHaveValue(
+    "Write Annual Report",
+  );
+  expect(screen.getByRole("radio", { name: "3" })).toBeChecked();
+  expect(screen.getByRole("textbox", { name: "Comments" })).toHaveValue(
+    "Working note",
+  );
+  expect(JSON.parse(localStorage.getItem(key)!).activeTimeMs).toBe(12300);
+  expect(JSON.parse(localStorage.getItem(key)!)).not.toHaveProperty("paused");
+  view.unmount();
+  render(<HumanTitleValidation preview />);
+  await screen.findByDisplayValue("Write Annual Report");
+  for (const name of [
+    "Pause review",
+    "Resume review",
+    "Take a break",
+    "Continue reviewing",
+  ])
+    expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
   expect(
-    screen.queryByText("Write annual reports for the committee."),
-  ).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Resume review" }));
+    jest
+      .mocked(global.fetch)
+      .mock.calls.some(([url]) => String(url).endsWith("manage")),
+  ).toBe(false);
   expect(
     screen.getByText("Write annual reports for the committee."),
   ).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Comments" })).toHaveValue(
+    "Working note",
+  );
+});
+test("the review timer automatically stops while the page is hidden or unfocused", async () => {
+  jest.useFakeTimers();
+  const hidden = jest.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const focused = jest.spyOn(document, "hasFocus").mockReturnValue(true);
+  global.fetch = jest.fn(() => respond(session())) as jest.Mock;
+  const view = render(<HumanTitleValidation preview />);
+  try {
+    await screen.findByText("Write Report");
+    const key = "human-title-validation/study/unique-reviewer-a/create/c1";
+    const time = () => JSON.parse(localStorage.getItem(key)!).activeTimeMs;
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    const active = time();
+    expect(active).toBeGreaterThan(0);
+    hidden.mockReturnValue(true);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      jest.advanceTimersByTime(3000);
+    });
+    expect(time()).toBe(active);
+    hidden.mockReturnValue(false);
+    focused.mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+      jest.advanceTimersByTime(3000);
+    });
+    expect(time()).toBe(active);
+    focused.mockReturnValue(true);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+      jest.advanceTimersByTime(1000);
+    });
+    expect(time()).toBeGreaterThan(active);
+    expect(
+      jest
+        .mocked(global.fetch)
+        .mock.calls.every(([url]) => String(url).endsWith("session")),
+    ).toBe(true);
+  } finally {
+    view.unmount();
+    jest.useRealTimers();
+  }
 });
 test("an unavailable draft store is visible without blocking review", async () => {
   jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
@@ -530,54 +626,56 @@ test("removing a split row preserves neighboring titles and keyboard focus", asy
   expect(screen.getByLabelText("Title 2")).toHaveValue("Third title");
   await waitFor(() => expect(screen.getByLabelText("Title 2")).toHaveFocus());
 });
-test("closing requires an in-page confirmation and cancellation leaves the pilot open", async () => {
-  const coordinator = {
-    ...session(),
-    canManage: true,
-    task: undefined,
-    phase: "complete",
-  };
-  const fetch = jest.fn((url: string) =>
-    respond(
-      url.endsWith("dashboard")
-        ? {
-            studyId: "study",
-            status: "active",
-            caseCount: 5,
-            reviewerCount: 3,
-            completedCreations: 5,
-            completedEvaluations: 10,
-            expectedEvaluations: 10,
-            byReviewer: [],
-            byOutcome: [],
-            comparisons: [],
-            notes: [],
-            activityDetails: [],
-            medianCreationActiveSeconds: null,
-            medianEvaluationActiveSeconds: null,
-            disagreementCases: 0,
-            caution: "Software test",
-          }
-        : coordinator,
-    ),
-  );
-  global.fetch = fetch as jest.Mock;
-  render(<HumanTitleValidation preview />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Coordinator overview" }),
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "Close study" }));
-  expect(
-    screen.getByRole("dialog", { name: "Close this pilot?" }),
-  ).toBeVisible();
-  expect(fetch.mock.calls.some(([url]) => url.endsWith("manage"))).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Keep pilot open" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Close study" }));
-  fireEvent.click(screen.getByRole("button", { name: "Close pilot" }));
-  await waitFor(() =>
-    expect(fetch.mock.calls.some(([url]) => url.endsWith("manage"))).toBe(true),
-  );
-});
+test.each(["draft", "active", "paused", "closed"] as const)(
+  "the coordinator overview omits study pause and close controls (status=%s)",
+  async (status) => {
+    const coordinator = {
+      ...session(),
+      canManage: true,
+      task: undefined,
+      phase: "complete",
+      studyStatus: status,
+    };
+    const fetch = jest.fn((url: string) =>
+      respond(
+        url.endsWith("dashboard")
+          ? {
+              studyId: "study",
+              status,
+              caseCount: 5,
+              reviewerCount: 3,
+              completedCreations: 5,
+              completedEvaluations: 10,
+              expectedEvaluations: 10,
+              byReviewer: [],
+              byOutcome: [],
+              comparisons: [],
+              notes: [],
+              activityDetails: [],
+              medianCreationActiveSeconds: null,
+              medianEvaluationActiveSeconds: null,
+              disagreementCases: 0,
+              caution: "Software test",
+            }
+          : coordinator,
+      ),
+    );
+    global.fetch = fetch as jest.Mock;
+    render(<HumanTitleValidation preview />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Coordinator overview" }),
+    );
+    await screen.findByRole("button", { name: "Refresh overview" });
+    for (const name of [
+      "Pause study",
+      "Resume study",
+      "Close study",
+      "Close pilot",
+    ])
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(fetch.mock.calls.some(([url]) => url.endsWith("manage"))).toBe(
+      false,
+    );
+  },
+);

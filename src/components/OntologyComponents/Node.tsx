@@ -196,8 +196,13 @@ type INodeProps = {
   setEditableProperty: any;
   nodesWithComments: Set<string>;
   onInstantTreeUpdate?: (updateFn: (treeData: any[]) => any[]) => void;
-  onOpenInNavigator?: (nodeId: string) => void;
+  onOpenInNavigator?: (
+    nodeId: string,
+    view?: "compass" | "sunburst"
+  ) => void;
   isLoadingNodeDetails?: boolean;
+  // Public-link visitors: view only — no editing, locking, chat or history.
+  readOnly?: boolean;
 };
 
 // Skeleton loader component for node content
@@ -483,7 +488,7 @@ const Node = ({
   user,
   navigateToNode,
   searchWithFuse,
-  locked,
+  locked: lockedProp,
   selectedDiffNode,
   displaySidebar,
   activeSidebar,
@@ -512,7 +517,7 @@ const Node = ({
   setSelectedCollection,
   selectedCollection,
   appName,
-  enableEdit,
+  enableEdit: enableEditProp,
   setEnableEdit,
   editableProperty,
   setEditableProperty,
@@ -520,7 +525,11 @@ const Node = ({
   isLoadingNodeDetails = false,
   nodesWithComments,
   onOpenInNavigator,
+  readOnly = false,
 }: INodeProps) => {
+  const isONetNode = !!currentVisibleNode?.oNetTask;
+  const locked = lockedProp || isONetNode || readOnly;
+  const enableEdit = isONetNode || readOnly ? false : enableEditProp;
   // const [newTitle, setNewTitle] = useState<string>("");
   // const [description, setDescription] = useState<string>("");
   const isSmallScreen = useMediaQuery("(max-width: 600px)");
@@ -2004,7 +2013,7 @@ const Node = ({
               deleteNode={deleteNode}
               handleLockNode={handleLockNode}
               navigateToNode={navigateToNode}
-              displaySidebar={displaySidebar}
+              displaySidebar={readOnly ? undefined : displaySidebar}
               activeSidebar={activeSidebar}
               currentImprovement={currentImprovement}
               checkDuplicateTitle={checkDuplicateTitle}
@@ -2164,9 +2173,11 @@ const Node = ({
                     relatedNodes={relatedNodes}
                     navigateToNode={navigateToNode}
                     requireModifierToZoom
+                    appName={appName}
                     onOpenInNavigator={
                       onOpenInNavigator
-                        ? () => onOpenInNavigator(currentVisibleNode.id)
+                        ? (view) =>
+                            onOpenInNavigator(currentVisibleNode.id, view)
                         : undefined
                     }
                   />
