@@ -374,3 +374,13 @@
     color: #fb6c06;
     font-size: 15px;
 }
+
+/* skill rows: the skills proposals were generated from */
+.skillLabel {
+    color: var(--tree-skill-text, #8b5cf6);
+}
+
+/* an activity a skill proposes, not in the ontology yet */
+.newActivityLabel {
+    color: var(--tree-new-text, #1a7f37);
+}

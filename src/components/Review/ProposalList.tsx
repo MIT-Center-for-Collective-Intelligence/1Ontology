@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Box, LinearProgress, Paper, Typography } from "@mui/material";
 import { Post } from "@components/lib/utils/Post";
 import { SearchBox } from "../SearchBox/SearchBox";
+import { SCROLL_BAR_STYLE } from "@components/lib/CONSTANTS";
+import { PROPOSALS_SAVED } from "./ReviewModeContext";
+import { useProposalsChanged } from "./useProposalsChanged";
 
 /**
  * The sidebar's list of the nodes with proposals: each family a child's
@@ -13,6 +16,8 @@ export type ReviewTargetRow = {
   title: string;
   proposals: number;
   pending: number;
+  /** The agent skills the proposals were generated from. */
+  skills?: string[];
 };
 
 type Props = {
@@ -28,26 +33,42 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
   const [failed, setFailed] = useState(false);
   // The node page's search box, over the listed titles.
   const [query, setQuery] = useState("");
+  // Reads the list again; set by the effect below for the app shown.
+  const reload = useRef<() => void>(() => {});
+  // New proposals, and decisions made elsewhere, show without a refresh.
+  useProposalsChanged(appName, () => reload.current());
   useEffect(() => {
     let cancelled = false;
+    let turn = 0;
+    const load = async () => {
+      const mine = ++turn;
+      const last = () => !cancelled && mine === turn;
+      try {
+        const res = await Post<{ nodes: ReviewTargetRow[] }>(
+          "/review/proposals",
+          { action: "targets", appName },
+        );
+        if (!last()) return;
+        setRows(res.nodes || []);
+        setFailed(false);
+      } catch (e) {
+        console.error("proposal list", e);
+        if (!last()) return;
+        // a list already on screen stays
+        setRows((prev) => prev ?? []);
+        setFailed(true);
+      }
+    };
     setRows(null);
     setFailed(false);
-    Post<{ nodes: ReviewTargetRow[] }>("/review/proposals", {
-      action: "targets",
-      appName,
-    })
-      .then((res) => {
-        if (!cancelled) setRows(res.nodes || []);
-      })
-      .catch((e) => {
-        console.error("proposal list", e);
-        if (!cancelled) {
-          setRows([]);
-          setFailed(true);
-        }
-      });
+    reload.current = load;
+    load();
+    // A review was saved: the counts are read again.
+    window.addEventListener(PROPOSALS_SAVED, load);
     return () => {
       cancelled = true;
+      reload.current = () => {};
+      window.removeEventListener(PROPOSALS_SAVED, load);
     };
   }, [appName]);
 
@@ -61,21 +82,34 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
     picked: dark ? "#46301e" : "#fbe9d7",
     pickedLine: dark ? "#b0733f" : "#e0a26b",
     muted: dark ? "rgba(255,255,255,0.55)" : "rgba(0,0,0,0.55)",
+    // The outline's skill colour.
+    skill: dark ? "#b69cff" : "#7c3aed",
   };
   const plural = (n: number, one: string, many: string) =>
     `${n} ${n === 1 ? one : many}`;
   const q = query.trim().toLowerCase();
-  const shown = rows?.filter((r) => !q || r.title.toLowerCase().includes(q));
+  const shown = rows?.filter(
+    (r) =>
+      !q ||
+      r.title.toLowerCase().includes(q) ||
+      (r.skills || []).some((s) => s.toLowerCase().includes(q)),
+  );
   return (
     <Paper
       elevation={0}
       data-testid="proposal-list"
       sx={{
         mx: "11px",
+        mb: "11px",
         borderRadius: "12px",
         overflow: "hidden",
         border: `1px solid ${c.edge}`,
         bgcolor: c.card,
+        // Fit the sidebar's height: the heading and search stay put and
+        // the list below them scrolls.
+        display: "flex",
+        flexDirection: "column",
+        minHeight: 0,
       }}
     >
       <Box
@@ -83,6 +117,7 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
           px: "16px",
           py: "12px",
           borderBottom: `1px solid ${c.line}`,
+          flexShrink: 0,
         }}
       >
         <Typography sx={{ fontSize: 14, fontWeight: 600, lineHeight: 1.4 }}>
@@ -90,7 +125,14 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
         </Typography>
       </Box>
       {!!rows?.length && (
-        <Box sx={{ px: "4px", pt: "4px", borderBottom: `1px solid ${c.line}` }}>
+        <Box
+          sx={{
+            px: "4px",
+            pt: "4px",
+            borderBottom: `1px solid ${c.line}`,
+            flexShrink: 0,
+          }}
+        >
           <SearchBox
             setSearch={setQuery}
             search={query}
@@ -130,12 +172,15 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
             display: "flex",
             flexDirection: "column",
             gap: "2px",
+            minHeight: 0,
+            overflowY: "auto",
+            ...SCROLL_BAR_STYLE,
           }}
         >
           {shown.map((r) => {
             const on = r.id === currentId;
             return (
-              <Box component="li" key={r.id}>
+              <Box component="li" key={r.id} sx={{ flexShrink: 0 }}>
                 <Box
                   component="button"
                   type="button"
@@ -174,6 +219,15 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
                     }}
                   >
                     {r.title}
+                    {!!r.skills?.length && (
+                      <Box
+                        component="span"
+                        sx={{ color: c.skill, fontWeight: 400 }}
+                      >
+                        {" · "}
+                        {"(AI skill)"} {r.skills.join(", ")}
+                      </Box>
+                    )}
                   </Typography>
                   <Typography
                     component="span"

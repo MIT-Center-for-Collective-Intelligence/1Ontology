@@ -31,6 +31,41 @@ export type PartMapping = {
 /** Per specialization (by node id), how it inherits from the generalization. */
 export type PartsInheritance = { [specializationId: string]: PartMapping[] };
 
+/** Where an AI-skill flowchart comes from and why it is on its node. Written
+ * by the skill generator from a third party's skill: every text in it is
+ * untrusted and is shown as text only. Only `skillName` is always there; the
+ * rest depends on the generator's version. */
+export type SkillFlowchart = {
+  skillName: string;
+  /** A readable title for the skill; skillName is the catalog's short name. */
+  skillTitle?: string;
+  skillId?: string;
+  author?: string;
+  sourceUrl?: string;
+  stars?: number;
+  algorithmId?: string;
+  instructionsHash?: string;
+  contentHash?: string;
+  /** How sure the generator is of the placement. */
+  confidence?: number | string;
+  profile?: {
+    inputs?: string | string[];
+    outputs?: string | string[];
+    toolsAndSkills?: string | string[];
+    /** The rules the skill follows. */
+    expectedBehaviors?: string[];
+  };
+  mermaid?: string;
+  /** The generalization the skill's node is under. */
+  parent?: { id: string; title: string };
+  proposedNode?: unknown;
+  truncatedInput?: boolean;
+  /** The flowchart's tasks that are not bound to an activity. */
+  unboundSteps?: number | string[];
+  generatedAt?: Timestamp | Date | string | null;
+  proposalHash?: string;
+};
+
 /** One generated algorithm for one activity: its steps (bound to activity
  * nodes) and the control construct over them. */
 export type AlgorithmProposal = {
@@ -56,6 +91,10 @@ export type AlgorithmProposal = {
   /** "parts": the proposal lists the activity's parts and has no flow yet;
    * the review then shows parts, not flows. Unset means a flow. */
   stage?: "parts" | "flow";
+  /** Set on a flowchart generated from an AI skill, and only there. A node
+   * can have several; none of them is its generalization proposal. One with
+   * a parentId proposes a new activity under that parent. */
+  skillFlowchart?: SkillFlowchart;
   /** A generalization's proposal: how each accepted specialization inherits
    * its parts as proposed; written again with the decision. */
   inheritance?: PartsInheritance;

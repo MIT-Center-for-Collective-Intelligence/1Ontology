@@ -57,6 +57,8 @@ const MIN_CANVAS = 440;
 const MIN_CANVAS_EDITING = 520;
 const MAX_CANVAS = 760;
 const CANVAS_PAD = 48;
+/** How long the canvas width must hold still before the chart re-fits. */
+const RESIZE_SETTLE_MS = 200;
 
 /** Elements the user can select and drag; frames and bars also receive drops. */
 const STEP_TYPES = new Set(["task", "decision"]);
@@ -155,16 +157,33 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
     [],
   );
 
+  // The canvas width, taken once it stops changing: while a neighbouring
+  // panel is dragged the canvas keeps its height and view instead of
+  // re-sizing and re-fitting on every pixel, then settles once.
   const wrapRef = useRef<HTMLDivElement>(null);
   const [wrapWidth, setWrapWidth] = useState(0);
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const observer = new ResizeObserver(([entry]) =>
-      setWrapWidth(entry.contentRect.width),
-    );
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.round(entry.contentRect.width);
+      clearTimeout(timer);
+      if (next === last) return;
+      const apply = () => {
+        last = next;
+        setWrapWidth(next);
+      };
+      // The first real measurement lands at once; later ones wait.
+      if (last === 0) apply();
+      else timer = setTimeout(apply, RESIZE_SETTLE_MS);
+    });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
   }, []);
 
   // Canvas follows the chart at the zoom fit-to-width will pick, so wide
@@ -184,7 +203,7 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
   useEffect(() => {
     const frame = requestAnimationFrame(() => fitView(FIT));
     return () => cancelAnimationFrame(frame);
-  }, [nodes, canvasHeight, fitView]);
+  }, [nodes, canvasHeight, wrapWidth, fitView]);
 
   const handleFit = useCallback(() => fitView(FIT), [fitView]);
 

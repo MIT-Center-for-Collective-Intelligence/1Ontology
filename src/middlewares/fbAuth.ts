@@ -2,6 +2,7 @@ import { Timestamp } from "firebase-admin/firestore";
 import { NextApiHandler, NextApiRequest, NextApiResponse } from "next";
 
 import { admin, db } from "../lib/firestoreServer/admin";
+import { canOpenOntology } from "../lib/review/access";
 import Cors from "cors";
 
 export interface IRequestLog {
@@ -96,6 +97,14 @@ const fbAuth = (handler: NextApiHandler, addCors: boolean = false) => {
       });
       if (status !== 200) return res.status(status).send({ error: data });
       //authenticated
+
+      // An ontology only some accounts may open is not read or changed
+      // through the API by anyone else.
+      const appName = req.body?.data?.appName ?? req.body?.appName;
+      if (!canOpenOntology(appName, data.uname))
+        return res
+          .status(403)
+          .json({ error: "You don't have access to this ontology" });
 
       if (req.method === "POST") {
         const requestLog = db.collection("requestLogs").doc();

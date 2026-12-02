@@ -9,6 +9,7 @@ import CloseIcon from "@mui/icons-material/Close";
 import HistoryIcon from "@mui/icons-material/History";
 import NoteAltOutlinedIcon from "@mui/icons-material/NoteAltOutlined";
 import { openReview, useReviewMode } from "../Review/ReviewModeContext";
+import { canReviewProposals } from "@components/lib/review/access";
 import ProposalList from "../Review/ProposalList";
 import CircularProgress from "@mui/material/CircularProgress";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
@@ -1716,6 +1717,8 @@ const ToolbarSidebar = ({
           />
         );
       case "proposalReview":
+        // for the proposal reviewers only, as is its button
+        if (!canReviewProposals(user?.uname)) return null;
         return (
           <ProposalList
             appName={appName}
@@ -2340,23 +2343,28 @@ const ToolbarSidebar = ({
               toolbarIsOpen={hovered}
             />
 
-            <SidebarButton
-              id="toolbar-proposal-review-button"
-              icon={
-                <NoteAltOutlinedIcon
-                  sx={{ color: reviewMode ? "white" : "" }}
-                />
-              }
-              // The panel lists the nodes with proposals; one opens its review.
-              onClick={() =>
-                setActiveSidebar(
-                  activeSidebar === "proposalReview" ? null : "proposalReview",
-                )
-              }
-              text="Proposal review"
-              toolbarIsOpen={hovered}
-              variant={reviewMode ? "fill" : undefined}
-            />
+            {canReviewProposals(user?.uname) && (
+              <SidebarButton
+                id="toolbar-proposal-review-button"
+                icon={
+                  <NoteAltOutlinedIcon
+                    sx={{ color: reviewMode ? "white" : "" }}
+                  />
+                }
+                // The panel lists the nodes with proposals; one opens its
+                // review. For the proposal reviewers only.
+                onClick={() =>
+                  setActiveSidebar(
+                    activeSidebar === "proposalReview"
+                      ? null
+                      : "proposalReview",
+                  )
+                }
+                text="Proposal review"
+                toolbarIsOpen={hovered}
+                variant={reviewMode ? "fill" : undefined}
+              />
+            )}
 
             {!!user?.admin &&
               userHasOntologyEditAccess(user, appName) &&

@@ -8,15 +8,10 @@ import React, {
 import {
   Box,
   Button,
-  Checkbox,
-  FormControlLabel,
   IconButton,
   LinearProgress,
   Paper,
   Stack,
-  TextField,
-  ToggleButton,
-  ToggleButtonGroup,
   Tooltip,
   Typography,
   useTheme,
@@ -51,11 +46,21 @@ import PartsEditor from "./PartsEditor";
 import { SearchBox } from "../SearchBox/SearchBox";
 import ExpandSearchResult from "../OntologyComponents/ExpandSearchResult";
 import PlacePanel, { underOf } from "./PlacePanel";
+import RejectPanel from "./RejectPanel";
 import SaveBar from "./SaveBar";
+import SkillFlowcharts from "./SkillFlowcharts";
+import { proposalsSaved } from "./ReviewModeContext";
+import { OUTCOME_LABEL, T, plural, reviewStyles } from "./reviewStyles";
 import InheritedPartsViewer, {
   PreviewRow,
 } from "../StructuredProperty/InheritedPartsViewer";
 import { inheritanceOf } from "@components/lib/review/partsInheritance";
+import {
+  SkillProposal,
+  splitSkillFlowcharts,
+  textList,
+} from "@components/lib/review/skillFlowchart";
+import { changeOf, unsavedIn } from "@components/lib/review/unsaved";
 import {
   deriveParentFlow,
   flowSignature,
@@ -74,68 +79,124 @@ type Props = {
 // How long the demo "Regenerate with AI" pretends to work before it
 // rebuilds the flow by rule.
 const REBUILD_DEMO_MS = 900;
-const REASONS = ["Wrong step", "Missing step", "Not enough evidence", "Other"];
 // Said on what is blocked while the step on screen has unsaved changes.
 const SAVE_FIRST = "Save your changes first";
 // Where step 2 remembers, in this browser, whether its Flow card is open.
 const PLACE_FLOW_KEY = "review.placeFlow";
 // Where this browser remembers what it reviews: parts or flows.
 const FOCUS_KEY = "review.focus";
-const OUTCOME_LABEL: Record<string, string> = {
-  accepted: "Accepted",
-  edited: "Edited",
-  rejected: "Rejected",
-};
-// One type scale for the whole page: 14 card titles, 13 text, 12 secondary.
-const T = {
-  title: { fontSize: 14, fontWeight: 600, lineHeight: 1.4 },
-  text: { fontSize: 13, lineHeight: 1.5 },
-  small: { fontSize: 12, lineHeight: 1.45 },
-  label: { fontSize: 12, fontWeight: 600, lineHeight: 1.5 },
-};
-const shortText = (t: string, max = 70) =>
-  t.length > max ? t.slice(0, max - 1) + "…" : t;
 const isDecided = (s: ProposalOutcome) => s !== "pending";
-// What of a proposal a reviewer sets in steps 1 and 3: its answer and flow.
-const answerOf = (d: ReviewDoc) =>
-  JSON.stringify([
-    d.status,
-    d.decision && [
-      d.decision.steps,
-      d.decision.kind,
-      d.decision.algorithm,
-      d.decision.reason,
-      !!d.decision.doesNotBelong,
-    ],
-  ]);
-// The proposals that differ from what is stored, and how many changes that
-// is: one for an answer or a flow, one for each generalization linked or
-// unlinked. An activity not yet placed counts as under `home`.
-const unsavedIn = (docs: ReviewDoc[], stored: ReviewDoc[], home: string) => {
-  const before = new Map(stored.map((d) => [d.id, d]));
-  const list: ReviewDoc[] = [];
-  let count = 0;
-  for (const d of docs) {
-    const was = before.get(d.id);
-    if (!was) continue;
-    if (answerOf(d) !== answerOf(was)) {
-      list.push(d);
-      count++;
-      continue;
-    }
-    const ids = (x: ReviewDoc) =>
-      (underOf(x) ?? [{ id: home }]).map((u) => u.id);
-    const [a, b] = [ids(d), ids(was)];
-    const n =
-      a.filter((id) => !b.includes(id)).length +
-      b.filter((id) => !a.includes(id)).length;
-    if (n) list.push(d);
-    count += n;
-  }
-  return { list, count };
+
+// Section and FlowEditor live at module level: defined inside
+// ProposalReview they were new component types on every render, so any
+// re-render (the page's too) remounted the flow canvas, which then re-sized
+// and re-fitted ("jumping").
+
+/** A titled card of the review. */
+const Section = ({
+  title,
+  children,
+  sx,
+  line,
+}: {
+  title: React.ReactNode;
+  children: React.ReactNode;
+  sx: object;
+  line: string;
+}) => (
+  <Paper elevation={0} sx={sx}>
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        px: 3,
+        py: 2,
+        gap: 1,
+        borderBottom: "1px solid",
+        borderColor: line,
+      }}
+    >
+      {title}
+    </Box>
+    <Box sx={{ p: 3 }}>{children}</Box>
+  </Paper>
+);
+
+/** The flow canvas for one proposal, with its save and close actions. */
+const FlowEditor = ({
+  p,
+  algorithmOf,
+  partOptionsFor,
+  dark,
+  warnColor,
+  onSave,
+  onClose,
+}: {
+  p: AlgorithmProposal;
+  algorithmOf: (p: AlgorithmProposal) => IAlgorithm;
+  /** The activities a step of the flow can be linked to. */
+  partOptionsFor: (ownId: string, ownSteps: ProposalStep[]) => PartOption[];
+  dark: boolean;
+  warnColor: string;
+  onSave: (
+    outcome: ProposalOutcome,
+    extra: { steps: ProposalStep[]; kind: FlowKind; algorithm: IAlgorithm },
+  ) => void;
+  onClose: () => void;
+}) => {
+  // The React Flow editor works on the platform's algorithm tree; the
+  // proposal's steps are re-derived from it on save.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const initial = useMemo(() => algorithmOf(p), [p.id, p.status]);
+  const [alg, setAlg] = useState<IAlgorithm>(initial);
+  const derived = algorithmToProposal(alg);
+  const changed =
+    derived.steps.map((s) => s.id).join() !== p.steps.map((s) => s.id).join() ||
+    derived.kind !== p.flowKind;
+  const partOptions = partOptionsFor(p.nodeId, [...p.steps, ...derived.steps]);
+  return (
+    <Box>
+      <Box sx={{ my: 1 }}>
+        <ReactFlowProvider>
+          <AlgorithmFlowVisualizer
+            algorithm={alg}
+            isDarkMode={dark}
+            editing
+            parts={partOptions}
+            onChange={setAlg}
+          />
+        </ReactFlowProvider>
+      </Box>
+      <Stack direction="row" alignItems="center" gap={1} sx={{ mt: 2 }}>
+        <Button
+          variant="contained"
+          color="success"
+          size="small"
+          disableElevation
+          sx={{ borderRadius: "6px", px: 2 }}
+          onClick={() =>
+            onSave(changed ? "edited" : "accepted", {
+              steps: derived.steps,
+              kind: derived.kind,
+              algorithm: alg,
+            })
+          }
+        >
+          Save and accept
+        </Button>
+        <Button size="small" color="inherit" onClick={onClose}>
+          Close
+        </Button>
+        {derived.unbound.length > 0 && (
+          <Typography sx={{ ...T.small, color: warnColor, ml: 1 }}>
+            {plural(derived.unbound.length, "step", "steps")} not linked to an
+            activity
+          </Typography>
+        )}
+      </Stack>
+    </Box>
+  );
 };
-const plural = (n: number, one: string, many: string) =>
-  `${n} ${n === 1 ? one : many}`;
 
 const ProposalReview = ({
   currentVisibleNode,
@@ -155,6 +216,10 @@ const ProposalReview = ({
   // only, until the step is saved.
   const [docs, setDocs] = useState<ReviewDoc[]>([]);
   const [stored, setStored] = useState<ReviewDoc[]>([]);
+  // The node's AI-skill flowcharts as loaded. They are reviewed in a section
+  // of their own and are in neither list above, so none of them is taken for
+  // the node's own (generalization) proposal.
+  const [skills, setSkills] = useState<SkillProposal[]>([]);
   const [saveState, setSaveState] = useState<"idle" | "saving" | "error">(
     "idle",
   );
@@ -255,25 +320,24 @@ const ProposalReview = ({
   const isFamily = childLinks.length > 0;
 
   // Step 1's default answer: a specialization nobody answered belongs here.
+  // Every proposal other than the node's own is a specialization's: an
+  // existing one, or a new activity proposed under this node.
   const withDefaults = (list: ReviewDoc[]) =>
-    isFamily
-      ? list.map((d) =>
-          d.kind === "algorithm" &&
-          d.nodeId !== nodeId &&
-          d.status === "pending"
-            ? ({
-                ...d,
-                status: "accepted",
-                decision: { outcome: "accepted", by: user?.uname },
-              } as ReviewDoc)
-            : d,
-        )
-      : list;
+    list.map((d) =>
+      d.kind === "algorithm" && d.nodeId !== nodeId && d.status === "pending"
+        ? ({
+            ...d,
+            status: "accepted",
+            decision: { outcome: "accepted", by: user?.uname },
+          } as ReviewDoc)
+        : d,
+    );
   // Load the children, their proposals, and the activities the steps point to.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
+      setSkills([]);
       setEditing(null);
       setRejectFor(null);
       setStage(null);
@@ -298,19 +362,28 @@ const ProposalReview = ({
         nodeIds: [...ids, nodeId],
         parentId: nodeId,
       });
+      // The skill flowcharts on this node, and those proposing an activity
+      // under it, are reviewed in their own section, never in the steps.
+      const { skills: skillDocs, others } = splitSkillFlowcharts(
+        got_.proposals,
+        nodeId,
+      );
       // A proposal belongs to the family its parentId names: a child's
       // proposal that is the top of its own review (no parent) is not
       // reviewed here.
       const res = {
-        proposals: got_.proposals.filter(
+        proposals: others.filter(
           (d) => d.nodeId === nodeId || d.parentId === nodeId,
         ),
       };
       const stepIds = new Set<string>();
-      for (const d of res.proposals)
+      for (const d of [...res.proposals, ...skillDocs])
         if (d.kind === "algorithm")
           for (const s of [...d.steps, ...(d.decision?.steps || [])])
             stepIds.add(s.id);
+      // The activity a skill proposes under this node too: loaded if it is
+      // in the ontology, so a new one can be told from an existing one.
+      for (const d of skillDocs) if (d.nodeId !== nodeId) stepIds.add(d.nodeId);
       await Promise.all(
         [...stepIds].map(async (id) => {
           if (got[id] || relatedNodes[id]) return;
@@ -343,6 +416,7 @@ const ProposalReview = ({
             : "flow",
       );
       setNodes(got);
+      setSkills(skillDocs);
       // An unanswered specialization starts on Yes; it is stored as
       // unanswered until the step is saved.
       setDocs(withDefaults(res.proposals));
@@ -362,8 +436,11 @@ const ProposalReview = ({
     (id: string) =>
       nodes[id]?.title ||
       relatedNodes[id]?.title ||
-      (id === nodeId ? currentVisibleNode.title : id),
-    [nodes, relatedNodes, nodeId, currentVisibleNode.title],
+      (id === nodeId
+        ? currentVisibleNode.title
+        : // a proposed new activity: not a node yet, named by its proposal
+          docs.find((d) => d.nodeId === id)?.nodeTitle || id),
+    [nodes, relatedNodes, nodeId, currentVisibleNode.title, docs],
   );
   // A task's generalizations, nearest first: its direct ones, then the rest
   // of its path to the root.
@@ -412,9 +489,24 @@ const ProposalReview = ({
       ancestorsOf,
     );
 
+  // Activities proposed as new specializations of this node: not nodes yet,
+  // so not among its specializations. An AI skill's are not here: they are
+  // reviewed in the skill section.
+  const proposedLinks = useMemo(() => {
+    const have = new Set(childLinks.map((c) => c.id));
+    return docs
+      .filter(
+        (d) =>
+          d.kind === "algorithm" &&
+          d.parentId === nodeId &&
+          d.nodeId !== nodeId &&
+          !have.has(d.nodeId),
+      )
+      .map((d) => ({ id: d.nodeId, collection: "main", isNew: true }));
+  }, [docs, childLinks, nodeId]);
   const rows = useMemo(
     () =>
-      childLinks.map((c) => {
+      [...childLinks, ...proposedLinks].map((c) => {
         const n = nodes[c.id] || relatedNodes[c.id];
         return {
           id: c.id,
@@ -423,9 +515,10 @@ const ProposalReview = ({
           proposal: algorithms[c.id] as AlgorithmProposal | undefined,
           isFamily:
             !!n && n.specializations.some((col) => col.nodes.length > 0),
+          isNew: "isNew" in c,
         };
       }),
-    [childLinks, nodes, relatedNodes, algorithms, titleOf],
+    [childLinks, proposedLinks, nodes, relatedNodes, algorithms, titleOf],
   );
   const total = rows.filter((r) => r.proposal).length;
   const decided = rows.filter(
@@ -491,20 +584,11 @@ const ProposalReview = ({
       await Post("/review/proposals", {
         action: "save",
         appName: app,
-        changes: changed.list.map((d) => ({
-          proposalId: d.id,
-          outcome: d.status === "pending" ? null : d.status,
-          steps: d.decision?.steps,
-          kind: d.decision?.kind,
-          reason: d.decision?.reason,
-          algorithm: d.decision?.algorithm,
-          inheritance: d.decision?.inheritance,
-          doesNotBelong: d.decision?.doesNotBelong,
-          under: d.decision?.under,
-        })),
+        changes: changed.list.map(changeOf),
       });
       setStored(sent);
       setSaveState("idle");
+      proposalsSaved();
       return true;
     } catch (e) {
       console.error(e);
@@ -566,6 +650,7 @@ const ProposalReview = ({
         // written already: it is no unsaved change
         setDocs((prev) => [...prev.filter((d) => d.id !== doc.id), doc]);
         setStored((prev) => [...prev.filter((d) => d.id !== doc.id), doc]);
+        proposalsSaved();
       }
     } catch (e) {
       console.error(e);
@@ -573,167 +658,49 @@ const ProposalReview = ({
   };
 
   // ---------- presentation helpers ----------
-  // One faint neutral line for the dividers inside a panel, and a slightly
-  // stronger one around a panel, so it does not blend into the page.
-  const line = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.08)";
-  const colors = {
-    ok: dark ? "#8fd7ad" : "#2a8a5c",
-    warn: dark ? "#e9bf6b" : "#8d5a0d",
-    bad: dark ? "#e39b85" : "#b3401f",
-  };
+  const { line, edge, colors, cardSx, gh, faceSx, filledSx } =
+    reviewStyles(dark);
   // The tree the canvas edits; built from the steps when none was stored.
   const algorithmOf = (p: AlgorithmProposal): IAlgorithm =>
     p.decision?.algorithm ||
     p.algorithm ||
     proposalToAlgorithm(titleOf(p.nodeId), stepsOf(p), kindOf(p), p.flowNote);
-  const edge = dark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.14)";
-  const cardSx = {
-    borderRadius: "12px",
-    overflow: "hidden",
-    border: `1px solid ${edge}`,
-    bgcolor: dark ? "#1b1b1c" : "#fff",
-  };
-  const Section = ({
-    title,
-    children,
-  }: {
-    title: React.ReactNode;
-    children: React.ReactNode;
-  }) => (
-    <Paper elevation={0} sx={cardSx}>
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          px: 3,
-          py: 2,
-          gap: 1,
-          borderBottom: "1px solid",
-          borderColor: line,
-        }}
-      >
-        {title}
-      </Box>
-      <Box sx={{ p: 3 }}>{children}</Box>
-    </Paper>
-  );
-
-  // ---------- rejection ----------
-  const RejectPanel = ({ p }: { p: AlgorithmProposal }) => {
-    const [reasons, setReasons] = useState<string[]>([]);
-    const [note, setNote] = useState("");
-    const [notHere, setNotHere] = useState(false);
-    const reason = [...reasons, note.trim()].filter(Boolean).join(" — ");
-    const under = p.parentId
-      ? p.parentId === nodeId
-        ? currentVisibleNode.title
-        : titleOf(p.parentId)
-      : null;
-    return (
-      <Box
-        sx={{
-          border: `1px solid ${line}`,
-          borderRadius: "8px",
-          p: "16px",
-        }}
-      >
-        <ToggleButtonGroup
-          size="small"
-          value={reasons}
-          onChange={(_, v: string[]) => setReasons(v)}
-          sx={{
-            flexWrap: "wrap",
-            gap: 1,
-            "& .MuiToggleButtonGroup-grouped": {
-              border: "1px solid",
-              borderColor: `${line} !important`,
-              borderRadius: "6px !important",
-              px: 1.5,
-              py: 0.4,
-              fontSize: 13,
-              lineHeight: 1.5,
-              textTransform: "none",
-            },
-            "& .Mui-selected": {
-              borderColor: `${colors.bad} !important`,
-              color: `${colors.bad} !important`,
-            },
-          }}
-        >
-          {REASONS.map((r) => (
-            <ToggleButton key={r} value={r}>
-              {r}
-            </ToggleButton>
-          ))}
-        </ToggleButtonGroup>
-        <TextField
-          size="small"
-          fullWidth
-          multiline
-          minRows={2}
-          placeholder="Note (optional)"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          sx={{ mt: 1.5 }}
-        />
-        {under && (
-          <FormControlLabel
-            sx={{ mt: 1, "& .MuiFormControlLabel-label": { fontSize: 13 } }}
-            control={
-              <Checkbox
-                size="small"
-                color="warning"
-                checked={notHere}
-                onChange={(e) => setNotHere(e.target.checked)}
-              />
-            }
-            label={
-              <span title={under}>
-                It does not belong under {shortText(under, 40)}
-              </span>
-            }
-          />
-        )}
-        {under && (
-          <Typography sx={{ ...T.small, color: "text.secondary", ml: 3.5 }}>
-            It moves to Reorganize specializations; its{" "}
-            {parts ? "parts stay" : "flow stays"} rejected.
-          </Typography>
-        )}
-        <Stack direction="row" gap={1} sx={{ mt: 1.5 }}>
-          <Button
-            size="small"
-            disableElevation
-            disabled={!reason && !notHere}
-            sx={{
-              ...filledSx(gh.red, gh.redHover),
-              "&.Mui-disabled": {
-                color: "#fff",
-                bgcolor: gh.red,
-                opacity: 0.5,
-              },
-            }}
-            onClick={() =>
-              decide(p, "rejected", {
-                reason: reason || (notHere ? "Does not belong here" : ""),
-                doesNotBelong: notHere,
-              })
-            }
-          >
-            Reject
-          </Button>
-        </Stack>
-      </Box>
-    );
-  };
-
   // ---------- editor ----------
+  // Activities a step can point to: the flow's own steps plus the
+  // activities loaded so far.
+  const partOptionsFor = (
+    ownId: string,
+    ownSteps: ProposalStep[],
+  ): PartOption[] => {
+    const ids = new Set<string>();
+    for (const s of ownSteps) ids.add(s.id);
+    for (const n of [...Object.values(nodes), ...Object.values(relatedNodes)])
+      if (n.nodeType === "activity" && ids.size < 400) ids.add(n.id);
+    ids.delete(ownId);
+    return [...ids]
+      .map((id) => ({ id, title: titleOf(id) }))
+      .sort((x, y) => x.title.localeCompare(y.title));
+  };
   // Reviewing parts, a plain parts list works on the proposal's parts;
   // reviewing flows, the React Flow canvas works on its tree.
-  const Editor = ({ p }: { p: AlgorithmProposal }) => {
-    if (!parts) return <FlowEditor p={p} />;
-    return (
+  // A plain function, not a component, so the editor keeps its identity
+  // across renders (see FlowEditor above). The key resets the draft for
+  // another proposal, or when the proposal's status changes.
+  const editor = (p: AlgorithmProposal) =>
+    !parts ? (
+      <FlowEditor
+        key={`${p.id}:${p.status}`}
+        p={p}
+        algorithmOf={algorithmOf}
+        partOptionsFor={partOptionsFor}
+        dark={dark}
+        warnColor={colors.warn}
+        onSave={(outcome, extra) => decide(p, outcome, extra)}
+        onClose={() => setEditing(null)}
+      />
+    ) : (
       <PartsEditor
+        key={p.id}
         nodeId={p.nodeId}
         steps={stepsOf(p)}
         titleOf={titleOf}
@@ -754,109 +721,7 @@ const ProposalReview = ({
         onClose={() => setEditing(null)}
       />
     );
-  };
-  const FlowEditor = ({ p }: { p: AlgorithmProposal }) => {
-    // The React Flow editor works on the platform's algorithm tree; the
-    // proposal's steps are re-derived from it on save.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    const initial = useMemo(() => algorithmOf(p), [p.id, p.status]);
-    const [alg, setAlg] = useState<IAlgorithm>(initial);
-    const derived = algorithmToProposal(alg);
-    const changed =
-      derived.steps.map((s) => s.id).join() !==
-        p.steps.map((s) => s.id).join() || derived.kind !== p.flowKind;
-    // Activities a step can point to: the proposal's own steps plus the
-    // activities loaded so far.
-    const partOptions: PartOption[] = (() => {
-      const ids = new Set<string>();
-      for (const s of [...p.steps, ...derived.steps]) ids.add(s.id);
-      for (const n of [...Object.values(nodes), ...Object.values(relatedNodes)])
-        if (n.nodeType === "activity" && ids.size < 400) ids.add(n.id);
-      ids.delete(p.nodeId);
-      return [...ids]
-        .map((id) => ({ id, title: titleOf(id) }))
-        .sort((x, y) => x.title.localeCompare(y.title));
-    })();
-    return (
-      <Box>
-        <Box sx={{ my: 1 }}>
-          <ReactFlowProvider>
-            <AlgorithmFlowVisualizer
-              algorithm={alg}
-              isDarkMode={dark}
-              editing
-              parts={partOptions}
-              onChange={setAlg}
-            />
-          </ReactFlowProvider>
-        </Box>
-        <Stack direction="row" alignItems="center" gap={1} sx={{ mt: 2 }}>
-          <Button
-            variant="contained"
-            color="success"
-            size="small"
-            disableElevation
-            sx={{ borderRadius: "6px", px: 2 }}
-            onClick={() =>
-              decide(p, changed ? "edited" : "accepted", {
-                steps: derived.steps,
-                kind: derived.kind,
-                algorithm: alg,
-              })
-            }
-          >
-            Save and accept
-          </Button>
-          <Button size="small" color="inherit" onClick={() => setEditing(null)}>
-            Close
-          </Button>
-          {derived.unbound.length > 0 && (
-            <Typography sx={{ ...T.small, color: colors.warn, ml: 1 }}>
-              {plural(derived.unbound.length, "step", "steps")} not linked to an
-              activity
-            </Typography>
-          )}
-        </Stack>
-      </Box>
-    );
-  };
 
-  // GitHub's buttons: a neutral face with a border for Edit and Undo, a
-  // green or red fill with white text for the decisions.
-  const gh = {
-    face: dark ? "#21262d" : "#f6f8fa",
-    faceHover: dark ? "#30363d" : "#f3f4f6",
-    border: dark ? "#30363d" : "#d0d7de",
-    green: dark ? "#238636" : "#2da44e",
-    greenHover: dark ? "#2ea043" : "#2c974b",
-    greenBorder: dark ? "rgba(240,246,252,0.1)" : "rgba(27,31,36,0.15)",
-    red: dark ? "#da3633" : "#cf222e",
-    redHover: dark ? "#b62324" : "#a40e26",
-  };
-  const buttonSx = {
-    minWidth: 0,
-    px: 2,
-    py: 0.6,
-    fontSize: 13,
-    fontWeight: 500,
-    lineHeight: 1.5,
-    borderRadius: "6px",
-    border: "1px solid",
-  };
-  const faceSx = (color?: string) => ({
-    ...buttonSx,
-    color: color || "text.primary",
-    bgcolor: gh.face,
-    borderColor: gh.border,
-    "&:hover": { bgcolor: gh.faceHover, borderColor: gh.border },
-  });
-  const filledSx = (bg: string, hover: string) => ({
-    ...buttonSx,
-    color: "#fff",
-    bgcolor: bg,
-    borderColor: gh.greenBorder,
-    "&:hover": { bgcolor: hover, borderColor: gh.greenBorder },
-  });
   // Step 3's header buttons: filled grey pills.
   // A muted grey: the theme's secondary text is close to white when dark.
   const muted = dark ? "rgba(255,255,255,0.55)" : "rgba(0,0,0,0.55)";
@@ -1110,10 +975,35 @@ const ProposalReview = ({
   }, [wantPropose, derivedSig]);
 
   if (loading) return <LinearProgress sx={{ my: 2 }} />;
-  // Nothing to review: neither the activity nor its specializations have a
-  // proposal.
+  // The activity a skill flowchart is for when that is not this node: one
+  // it proposes under this node, which may not be in the ontology yet.
+  const skillActivity = (p: SkillProposal) => {
+    if (p.nodeId === nodeId) return null;
+    const n = nodes[p.nodeId] || relatedNodes[p.nodeId];
+    return {
+      title: n?.title || textList(p.nodeTitle)[0] || p.nodeId,
+      isNew: !n,
+    };
+  };
+  // The AI-skill flowcharts on this node and under it, whether or not it has
+  // specializations.
+  const skillSection = skills.length > 0 && (
+    <SkillFlowcharts
+      key={nodeId}
+      proposals={skills}
+      appName={app}
+      user={user}
+      dark={dark}
+      partOptionsFor={partOptionsFor}
+      activityOf={skillActivity}
+    />
+  );
+  // No proposal of the activity or its specializations: its skill
+  // flowcharts, if any, are all there is to review.
   const p = algorithms[nodeId];
-  if (!p && !Object.keys(algorithms).length)
+  if (!Object.keys(algorithms).length && skillSection)
+    return <Box>{skillSection}</Box>;
+  if (!Object.keys(algorithms).length)
     return (
       <Paper elevation={0} sx={{ ...cardSx, px: 3, py: 4 }}>
         <Typography
@@ -1130,26 +1020,48 @@ const ProposalReview = ({
       </Paper>
     );
   // ---------- leaf: its own proposal ----------
-  if (!isFamily && p)
+  // A node with children shows its own proposal too when none of its children
+  // has one: there is no family to review.
+  if ((!rows.length || total === 0) && p)
     return (
-      <Section title={<Typography sx={T.title}>Algorithm proposal</Typography>}>
-        <Box sx={{ mb: 1 }}>
-          <OutcomeControls p={p} />
-        </Box>
-        {rejectFor === nodeId && (
-          <Box sx={{ mb: 2 }}>
-            <RejectPanel p={p} />
+      <Box>
+        {skillSection}
+        <Section
+          title={<Typography sx={T.title}>Flow Chart Proposal</Typography>}
+          sx={cardSx}
+          line={line}
+        >
+          <Box sx={{ mb: 1 }}>
+            <OutcomeControls p={p} />
           </Box>
-        )}
-        <Editor p={p} />
-        <SaveBar
-          unsaved={unsaved.count}
-          state={saveState}
-          onSave={() => save()}
-          onDiscard={discard}
-          dark={dark}
-        />
-      </Section>
+          {rejectFor === nodeId && (
+            <Box sx={{ mb: 2 }}>
+              <RejectPanel
+                under={
+                  p.parentId
+                    ? p.parentId === nodeId
+                      ? currentVisibleNode.title
+                      : titleOf(p.parentId)
+                    : null
+                }
+                hint={`It moves to Reorganize specializations; its ${
+                  parts ? "parts stay" : "flow stays"
+                } rejected.`}
+                onReject={(d) => decide(p, "rejected", d)}
+                dark={dark}
+              />
+            </Box>
+          )}
+          {editor(p)}
+          <SaveBar
+            unsaved={unsaved.count}
+            state={saveState}
+            onSave={() => save()}
+            onDiscard={discard}
+            dark={dark}
+          />
+        </Section>
+      </Box>
     );
 
   // ---------- family: three steps, one on screen ----------
@@ -1711,6 +1623,7 @@ const ProposalReview = ({
     id: r.id,
     title: r.title,
     algorithm: r.proposal ? algorithmOf(r.proposal) : null,
+    note: r.isNew ? "New activity, not in the ontology yet" : undefined,
     active: editing === r.id,
     counted: r.proposal?.status !== "rejected",
     hidden:
@@ -2189,7 +2102,7 @@ const ProposalReview = ({
                       borderTop: `1px solid ${tableSx.grid}`,
                     }}
                   >
-                    <Editor p={p} />
+                    {editor(p)}
                   </Box>
                 )}
               </>
@@ -2216,6 +2129,7 @@ const ProposalReview = ({
 
   return (
     <Box>
+      {skillSection}
       <Typography
         data-testid="review-intro"
         sx={{
@@ -2350,7 +2264,7 @@ const ProposalReview = ({
                   if (row.id === nodeId) return null;
                   const p = algorithms[row.id];
                   if (!p) return null;
-                  return editing === row.id ? <Editor p={p} /> : null;
+                  return editing === row.id ? editor(p) : null;
                 }}
               />
             </>
@@ -2497,4 +2411,9 @@ const ProposalReview = ({
   );
 };
 
-export default ProposalReview;
+// Memoized: Node re-renders on every pixel while the outline sidebar is
+// dragged (it tracks the content width), and the Section and Editor defined
+// inside ProposalReview would be new component types on each of those
+// renders, remounting the flow canvas, which then re-sizes and re-fits. None
+// of the props change during a drag, so the review skips those renders.
+export default React.memo(ProposalReview);

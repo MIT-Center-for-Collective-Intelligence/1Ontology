@@ -16,7 +16,15 @@ export const reviewHash = (nodeId: string) => `#${nodeId}${REVIEW_SUFFIX}`;
 export const openReview = (nodeId: string) => {
   if (typeof window === "undefined") return;
   const target = reviewHash(nodeId);
-  if (window.location.hash === target) return;
-  window.history.pushState(null, "", `${window.location.pathname}${target}`);
+  if (window.location.hash !== target) {
+    window.history.pushState(null, "", `${window.location.pathname}${target}`);
+  }
   window.dispatchEvent(new HashChangeEvent("hashchange"));
+};
+
+/** Sent when proposals were written, so what counts them counts again. */
+export const PROPOSALS_SAVED = "review-proposals-saved";
+export const proposalsSaved = () => {
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new Event(PROPOSALS_SAVED));
 };

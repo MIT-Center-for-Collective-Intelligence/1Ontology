@@ -5,6 +5,7 @@ import { db } from "@components/lib/firestoreServer/admin";
 import { LOGS } from "@components/lib/firestoreClient/collections";
 import { getDoerCreate } from "@components/lib/utils/helpers";
 import { ONTOLOGY_APPS } from "@components/lib/CONSTANTS";
+import { isRestrictedOntology } from "@components/lib/review/access";
 import { embeddingFunctionDefault, openai } from "./openaiClient";
 
 const url = `${process.env.CHROMA_PROTOCOL}://${process.env.CHROMA_HOST}:${process.env.CHROMA_PORT}`;
@@ -169,6 +170,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     if ([...apps, "ontology"].indexOf(applicationName) === -1) {
       return res.status(400).json({ error: "Invalid applicationName" });
     }
+    // Nobody is signed in here: an ontology only some accounts may open is
+    // not loaded at all.
+    if (isRestrictedOntology(applicationName))
+      return res
+        .status(403)
+        .json({ error: "You don't have access to this ontology" });
 
     let collectionName = "";
     if (applicationName) {

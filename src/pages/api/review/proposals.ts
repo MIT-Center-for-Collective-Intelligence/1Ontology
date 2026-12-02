@@ -3,20 +3,23 @@ import fbAuth from "@components/middlewares/fbAuth";
 import { db } from "@components/lib/firestoreServer/admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { reviewTargets } from "@components/lib/review/reviewTargets";
+import { PROPOSALS } from "@components/lib/firestoreClient/collections";
+import { canReviewProposals } from "@components/lib/review/access";
 
 /**
  * Proposal review store. Proposals are generated algorithms (steps bound to
  * activity nodes) waiting for a reviewer; decisions are written back here.
+ * Every action is for the proposal reviewers only (lib/review/access).
  * Nothing in this endpoint touches the nodes collection: accepting a proposal
  * records the decision only.
  *
- * Actions: targets (the nodes a review opens on, for the sidebar's list), list, decide, undecide, place (where a rejected activity
+ * Actions: targets (the nodes a review opens on, for the sidebar's list),
+ * skills (the skills proposals came from, for the outline), list, decide, undecide, place (where a rejected activity
  * goes; recorded on the decision, the hierarchy is not changed), save (a
  * step's decisions and places, written together), propose (write a parent's
  * derived flow as a pending proposal), families (the other families with
  * proposals and the tasks their children share, for placing).
  */
-const PROPOSALS = "proposals";
 const OUTCOMES = ["accepted", "edited", "rejected"];
 
 // The generalizations a reviewer left an activity under, as stored.
@@ -51,6 +54,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     user?: any;
   };
   const uname: string | undefined = user?.userData?.uname;
+  // Only the proposal reviewers may read or decide proposals.
+  if (!canReviewProposals(uname))
+    return fail(res, 403, "Only proposal reviewers can do this");
   if (!appName || typeof appName !== "string")
     return fail(res, 400, "appName is required");
 
@@ -60,7 +66,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         .collection(PROPOSALS)
         .where("appName", "==", appName)
         .where("kind", "==", "algorithm")
-        .select("nodeId", "parentId", "status")
+        .select("nodeId", "nodeTitle", "parentId", "status", "skillFlowchart")
         .get();
       const targets = reviewTargets(snap.docs.map((d) => d.data() as any));
       const titles = new Map<string, string>();
@@ -81,9 +87,59 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       return res.status(200).json({ nodes });
     }
 
+    if (action === "skills") {
+      // The proposals generated from an agent skill, so the outline can list
+      // each skill under the activity it was mapped to, and an activity not
+      // in the ontology yet under the parent it is proposed for. A rejected
+      // one is left out: the reviewer said the skill does not fit there.
+      const snap = await db
+        .collection(PROPOSALS)
+        .where("appName", "==", appName)
+        .where("kind", "==", "algorithm")
+        .select("nodeId", "nodeTitle", "parentId", "status", "skillFlowchart")
+        .get();
+      const skills: {
+        nodeId: string;
+        name: string;
+        title: string | null;
+        status: string;
+        parentId: string | null;
+        nodeTitle: string | null;
+        isNew: boolean;
+      }[] = [];
+      snap.forEach((d) => {
+        const x = d.data();
+        const skill = x.skillFlowchart;
+        if (!x.nodeId || !skill?.skillName || x.status === "rejected") return;
+        skills.push({
+          nodeId: x.nodeId,
+          name: String(skill.skillName),
+          title: skill.skillTitle ? String(skill.skillTitle) : null,
+          status: x.status,
+          parentId: typeof x.parentId === "string" ? x.parentId : null,
+          nodeTitle: typeof x.nodeTitle === "string" ? x.nodeTitle : null,
+          isNew: false,
+        });
+      });
+      // An activity with no node, or a deleted one, is not in the ontology.
+      const ids = [...new Set(skills.map((s) => s.nodeId))];
+      const inOntology = new Set<string>();
+      for (let i = 0; i < ids.length; i += 100) {
+        const refs = ids
+          .slice(i, i + 100)
+          .map((id) => db.collection("nodes").doc(id));
+        const docs = await db.getAll(...refs, { fieldMask: ["deleted"] });
+        docs.forEach((n) => {
+          if (n.exists && !n.data()?.deleted) inOntology.add(n.id);
+        });
+      }
+      for (const s of skills) s.isNew = !inOntology.has(s.nodeId);
+      return res.status(200).json({ skills });
+    }
+
     if (action === "list") {
       const nodeIds: string[] = Array.isArray(data.nodeIds) ? data.nodeIds : [];
-      const docs: any[] = [];
+      const docs = new Map<string, any>();
       // Firestore "in" takes at most 30 ids per query.
       for (let i = 0; i < nodeIds.length; i += 30) {
         const snap = await db
@@ -91,9 +147,19 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           .where("appName", "==", appName)
           .where("nodeId", "in", nodeIds.slice(i, i + 30))
           .get();
-        snap.forEach((d) => docs.push({ id: d.id, ...d.data() }));
+        snap.forEach((d) => docs.set(d.id, { id: d.id, ...d.data() }));
       }
-      return res.status(200).json({ proposals: docs });
+      // The family's proposals by parent too: a proposed new activity is not
+      // a node yet, so it is not among the parent's specializations' ids.
+      if (typeof data.parentId === "string" && data.parentId) {
+        const snap = await db
+          .collection(PROPOSALS)
+          .where("appName", "==", appName)
+          .where("parentId", "==", data.parentId)
+          .get();
+        snap.forEach((d) => docs.set(d.id, { id: d.id, ...d.data() }));
+      }
+      return res.status(200).json({ proposals: [...docs.values()] });
     }
 
     if (action === "decide" || action === "undecide") {
