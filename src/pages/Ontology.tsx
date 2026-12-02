@@ -50,6 +50,7 @@ Here's a breakdown of the key parts of the component:
 This component is a key part of the application, providing a rich interface for users to interact with ontological data. It demonstrates the use of React hooks, Firestore, and third-party libraries to create a dynamic and responsive user experience. */
 
 import { Bar, Container, Section } from "@column-resizer/react";
+import { useReviewMode } from "@components/components/Review/ReviewModeContext";
 
 import SettingsEthernetIcon from "@mui/icons-material/SettingsEthernet";
 import AccountTreeIcon from "@mui/icons-material/AccountTree";
@@ -115,6 +116,7 @@ import { TabPanel, a11yProps } from "@components/lib/utils/TabPanel";
 import useConfirmDialog from "@components/lib/hooks/useConfirmDialog";
 import withAuthUser from "@components/components/hoc/withAuthUser";
 import { useAuth } from "@components/components/context/AuthContext";
+import { canOpenOntology } from "@components/lib/review/access";
 import { useRouter } from "next/router";
 import GraphView from "@components/components/OntologyComponents/GraphView";
 import {
@@ -200,7 +202,7 @@ const PUBLIC_VIEWER_USER: any = {
 };
 
 const Ontology = ({
-  appName,
+  appName = "original",
   onOpenInNavigator,
   onFocusedTitleChange,
   publicMode = false,
@@ -208,13 +210,11 @@ const Ontology = ({
   appName: string;
   // Read-only mode for the secret public link: no sign-in, no editing, no sidebar tools.
   publicMode?: boolean;
-  onOpenInNavigator?: (
-    nodeId: string,
-    view?: "compass" | "sunburst"
-  ) => void;
+  onOpenInNavigator?: (nodeId: string, view?: "compass" | "sunburst") => void;
   // Reported up to the parent component, which owns the <title> tag.
   onFocusedTitleChange?: (title: string | null) => void;
 }) => {
+  console.log("appname", appName);
   const db = getFirestore();
   const rtdb = getDatabase();
   const [{ emailVerified, user: authUser, isAuthInitialized }] = useAuth();
@@ -256,6 +256,12 @@ const Ontology = ({
   const { ref: toolbarRef, isHovered } = useHover();
 
   const [activeSidebar, setActiveSidebar] = useState<string | null>(null);
+  const reviewMode = useReviewMode();
+  // The review workspace opens with the list of proposals on the right.
+  useEffect(() => {
+    if (reviewMode && !isMobile) setActiveSidebar("proposalReview");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewMode]);
 
   const handleExpandSidebar = (sidebarType: string) => {
     setActiveSidebar(sidebarType);
@@ -309,9 +315,14 @@ const Ontology = ({
   const [nodesWithComments, setNodesWithComments] = useState<Set<string>>(
     new Set(),
   );
+  // An ontology only some accounts may open is listed for those only.
   const ontologyAppsTopGroup = useMemo(
-    () => ONTOLOGY_APPS.filter((app: any) => app.group === "main"),
-    [],
+    () =>
+      ONTOLOGY_APPS.filter(
+        (app: any) =>
+          app.group === "main" && canOpenOntology(app.id, user?.uname),
+      ),
+    [user],
   );
   const ontologyAppsSandboxGroup = useMemo(() => {
     const editAccess = !!user?.claims?.editAccess;
@@ -319,7 +330,8 @@ const Ontology = ({
       (app: any) =>
         app.group === "sandbox" &&
         (editAccess || app.editAccess) &&
-        (user?.claims?.admin || !app.adminAccess),
+        (user?.claims?.admin || !app.adminAccess) &&
+        canOpenOntology(app.id, user?.uname),
     );
   }, [user]);
   const ontologyAppsOtherGroup = useMemo(() => {
@@ -328,7 +340,8 @@ const Ontology = ({
       (app: any) =>
         app.group === "other" &&
         (editAccess || app.editAccess) &&
-        (user?.claims?.admin || !app.adminAccess),
+        (user?.claims?.admin || !app.adminAccess) &&
+        canOpenOntology(app.id, user?.uname),
     );
   }, [user]);
 
@@ -1468,8 +1481,13 @@ const Ontology = ({
       let node: INode | null = null;
       try {
         const raw = window.location.hash.split("#").reverse()[0] ?? "";
-        const isNavigateMode = raw.endsWith("/navigate");
-        const hashId = isNavigateMode ? raw.slice(0, -"/navigate".length) : raw;
+        // `/navigate` and `/review` are modes, not part of the node id.
+        const mode = raw.endsWith("/navigate")
+          ? "/navigate"
+          : raw.endsWith("/review")
+            ? "/review"
+            : "";
+        const hashId = mode ? raw.slice(0, -mode.length) : raw;
         const userCurrentNodeId = user?.currentNode?.[appName]?.id;
 
         if (hashId) {
@@ -1487,9 +1505,7 @@ const Ontology = ({
         }
 
         if (node) {
-          window.location.hash = isNavigateMode
-            ? `${node.id}/navigate`
-            : node.id;
+          window.location.hash = `${node.id}${mode}`;
           setCurrentVisibleNode(node);
         }
       } finally {
@@ -1567,6 +1583,8 @@ const Ontology = ({
     // the mode back to platform on every render.
     if (window.location.hash.endsWith("/navigate")) {
       newHash = `${newHash}/navigate`;
+    } else if (window.location.hash.endsWith("/review")) {
+      newHash = `${newHash}/review`;
     }
 
     // Don't update if hash is already correct to prevent duplicate history entries
@@ -1757,7 +1775,7 @@ const Ontology = ({
         } as any;
         setIsLoadingNodeDetails(true);
       } else {
-        setIsLoadingNodeDetails(false); 
+        setIsLoadingNodeDetails(false);
       }
 
       if (node && !node.category) {
@@ -1898,7 +1916,11 @@ const Ontology = ({
 
       if (currentHash.endsWith("/navigate")) return;
 
-      const visibleNodeId = currentHash.split("#").reverse()[0];
+      // The review marker is a mode on the same node, not part of its id.
+      const visibleNodeId = currentHash
+        .split("#")
+        .reverse()[0]
+        .replace(/\/review$/, "");
 
       if (currentHash === lastHashSetRef.current) return;
 
@@ -2202,17 +2224,17 @@ const Ontology = ({
             </Typography>
           </Box>
 
-{!publicMode && (
-          <IconButton
-            onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
-            sx={{
-              color: mobileSidebarOpen
-                ? theme.palette.primary.main
-                : theme.palette.text.secondary,
-            }}
-          >
-            <MenuIcon />
-          </IconButton>
+          {!publicMode && (
+            <IconButton
+              onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+              sx={{
+                color: mobileSidebarOpen
+                  ? theme.palette.primary.main
+                  : theme.palette.text.secondary,
+              }}
+            >
+              <MenuIcon />
+            </IconButton>
           )}
         </Box>
       )}
@@ -2393,7 +2415,7 @@ const Ontology = ({
                           theme.palette.mode === "dark"
                             ? "rgba(255,255,255,0.12)"
                             : "rgba(0,0,0,0.1)",
-                        mx: "8px",  
+                        mx: "8px",
                         px: "4px",
                       }}
                     >
@@ -3163,39 +3185,39 @@ const Ontology = ({
         </Section>
 
         {!publicMode && (
-        <MemoizedToolbarSidebar
-          // isHovered={toolbarIsHovered}
-          searchWithFuse={searchWithFuse}
-          toolbarRef={toolbarRef}
-          user={user}
-          openSearchedNode={openSearchedNode}
-          relatedNodes={relatedNodes}
-          fetchNode={fetchNode}
-          selectedDiffNode={selectedDiffNode}
-          setSelectedDiffNode={setSelectedDiffNode}
-          currentVisibleNode={currentVisibleNode}
-          setCurrentVisibleNode={setCurrentVisibleNode}
-          confirmIt={confirmIt}
-          activeSidebar={activeSidebar}
-          setActiveSidebar={setActiveSidebar}
-          handleExpandSidebar={handleExpandSidebar}
-          navigateToNode={navigateToNode}
-          expandedNodes={expandedNodes}
-          setExpandedNodes={setExpandedNodes}
-          onOpenNodesTree={onOpenNodesTree}
-          setDisplayGuidelines={setDisplayGuidelines}
-          currentImprovement={currentImprovement}
-          setCurrentImprovement={setCurrentImprovement}
-          lastSearches={lastSearches}
-          updateLastSearches={updateLastSearches}
-          selectedChatTab={selectedChatTab}
-          setSelectedChatTab={setSelectedChatTab}
-          displayGuidelines={displayGuidelines}
-          signOut={signOut}
-          appName={appName}
-          isExperimentalSearch={isExperimentalSearch}
-          setIsExperimentalSearch={setIsExperimentalSearch}
-        />
+          <MemoizedToolbarSidebar
+            // isHovered={toolbarIsHovered}
+            searchWithFuse={searchWithFuse}
+            toolbarRef={toolbarRef}
+            user={user}
+            openSearchedNode={openSearchedNode}
+            relatedNodes={relatedNodes}
+            fetchNode={fetchNode}
+            selectedDiffNode={selectedDiffNode}
+            setSelectedDiffNode={setSelectedDiffNode}
+            currentVisibleNode={currentVisibleNode}
+            setCurrentVisibleNode={setCurrentVisibleNode}
+            confirmIt={confirmIt}
+            activeSidebar={activeSidebar}
+            setActiveSidebar={setActiveSidebar}
+            handleExpandSidebar={handleExpandSidebar}
+            navigateToNode={navigateToNode}
+            expandedNodes={expandedNodes}
+            setExpandedNodes={setExpandedNodes}
+            onOpenNodesTree={onOpenNodesTree}
+            setDisplayGuidelines={setDisplayGuidelines}
+            currentImprovement={currentImprovement}
+            setCurrentImprovement={setCurrentImprovement}
+            lastSearches={lastSearches}
+            updateLastSearches={updateLastSearches}
+            selectedChatTab={selectedChatTab}
+            setSelectedChatTab={setSelectedChatTab}
+            displayGuidelines={displayGuidelines}
+            signOut={signOut}
+            appName={appName}
+            isExperimentalSearch={isExperimentalSearch}
+            setIsExperimentalSearch={setIsExperimentalSearch}
+          />
         )}
       </Container>
       {ConfirmDialog}

@@ -14,6 +14,8 @@ export const COPILOT_PROMPTS = "copilotPrompts";
 export const NODES_ONET = "oNetNodes";
 export const ALGORITHMS = "algorithms";
 export const TREE_QUEUES = "treeUpdateQueue";
+/** Generated flowcharts waiting for review (see /api/review/proposals). */
+export const PROPOSALS = "proposals-test";
 
 /* Society of Mind review (server/API access only; judgments, never ontology writes) */
 export const SOM_REVIEW_RESPONSES = "somReviewResponses";

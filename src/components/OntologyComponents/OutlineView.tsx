@@ -26,6 +26,14 @@ import { FillFlexParent } from "./fill-flex-parent";
 import { findNode, removeNode } from "./treeUtils";
 import { userHasOntologyEditAccess } from "@components/lib/utils/helpers";
 import CopyTitleButton from "./CopyTitleButton";
+import { openReview, useReviewMode } from "../Review/ReviewModeContext";
+import {
+  OutlineNewActivity,
+  OutlineSkill,
+  OutlineSkillEntry,
+  groupOutlineSkills,
+} from "@components/lib/review/outlineSkills";
+import { canReviewProposals } from "@components/lib/review/access";
 
 const COPY_BUTTON_CLASS = "outline-copy-button";
 
@@ -58,7 +66,21 @@ interface PaginatedTreeData extends TreeData {
   isTopLoader?: boolean;
   isBottomLoader?: boolean;
   loadDirection?: "top" | "bottom";
+  /** A row for a skill whose proposal belongs to this row's parent node;
+   * added at render time, not part of the stored tree. Its nodeId is the
+   * node it belongs to. */
+  skillRow?: boolean;
+  /** A row for an activity a skill proposes that is not in the ontology
+   * yet, under the node it is proposed for, with its skills under it; added
+   * at render time. Its nodeId is that parent node, where it is reviewed. */
+  newActivityRow?: boolean;
 }
+
+const SKILL_ROW_SUFFIX = "::skill:";
+const NEW_ACTIVITY_ROW_SUFFIX = "::new:";
+/** A row added at render time for a proposal, not a node of the tree. */
+const isProposalRow = (d: PaginatedTreeData) =>
+  !!(d.skillRow || d.newActivityRow);
 
 function OutlineView({
   treeViewData,
@@ -109,8 +131,42 @@ function OutlineView({
   const db = getFirestore();
   const [{ user }] = useAuth();
   const theme = useTheme();
+  const reviewMode = useReviewMode();
   const [treeData, setTreeData] = useState<PaginatedTreeData[]>([]);
   const [editEnabled, setEditEnabled] = useState(false);
+  // The skills proposals were generated from, by the activity they belong to,
+  // and the activities skills propose that are not in the ontology yet, by
+  // the node they are proposed under.
+  const [skillsByNode, setSkillsByNode] = useState<
+    Map<string, OutlineSkill[]>
+  >(new Map());
+  const [newByParent, setNewByParent] = useState<
+    Map<string, OutlineNewActivity[]>
+  >(new Map());
+  // Only the proposal reviewers see them.
+  const reviewer = canReviewProposals(user?.uname);
+  useEffect(() => {
+    if (!reviewer || !appName) {
+      setSkillsByNode(new Map());
+      setNewByParent(new Map());
+      return;
+    }
+    let cancelled = false;
+    Post<{ skills?: OutlineSkillEntry[] }>("/review/proposals", {
+      action: "skills",
+      appName,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const grouped = groupOutlineSkills(res.skills || []);
+        setSkillsByNode(grouped.byNode);
+        setNewByParent(grouped.newByParent);
+      })
+      .catch((e) => console.error("outline skills", e));
+    return () => {
+      cancelled = true;
+    };
+  }, [reviewer, appName]);
   const [firstLoad, setFirstLoad] = useState(true);
   const [loadingStates, setLoadingStates] = useState<Set<string>>(new Set());
   const loadingStatesRef = useRef(loadingStates);
@@ -134,6 +190,10 @@ function OutlineView({
         : "rgba(0,0,0,0.04)",
       "--tree-primary-text": theme.palette.text.primary,
       "--tree-secondary-text": theme.palette.text.secondary,
+      // Skill rows: violet, apart from nodes and the orange O*Net rows.
+      "--tree-skill-text": isDarkMode ? "#b69cff" : "#7c3aed",
+      // Activities proposed by a skill, not in the ontology yet: green.
+      "--tree-new-text": isDarkMode ? "#3fb950" : "#1a7f37",
       "--tree-skeleton-bg": isDarkMode
         ? "rgba(255,255,255,0.08)"
         : "rgba(0,0,0,0.08)",
@@ -176,7 +236,11 @@ function OutlineView({
       // Prefer rendering known specialization titles immediately (if present)
       // instead of flashing skeleton rows. We still run the outline fetch in
       // the background to upgrade node types + lazy flags accurately.
-      if ((node.data.children || []).length === 0) {
+      if (
+        (node.data.children || []).filter(
+          (c) => !isProposalRow(c as PaginatedTreeData),
+        ).length === 0
+      ) {
         const parent = (nodes as any)?.[node.data.nodeId];
         if (parent?.specializations?.length) {
           const childById: Record<string, any> = { ...(nodes as any) };
@@ -283,6 +347,11 @@ function OutlineView({
   const hasExpandedSuccessfully = useRef<boolean>(false);
   const pendingExpansionNodeId = useRef<string | null>(null);
 
+  // Skills are listed under the activity their proposal belongs to, and a
+  // proposed new activity under its parent. They are left out while the
+  // outline is being edited, so drag-and-drop indexes only count real nodes.
+  const shownSkills = editEnabled ? null : skillsByNode;
+  const shownNew = editEnabled ? null : newByParent;
   const processTreeData = useCallback(
     (data: TreeData[]): PaginatedTreeData[] => {
       return data.map((node) => {
@@ -298,10 +367,42 @@ function OutlineView({
           processedNode.children = processTreeData(processedNode.children);
         }
 
+        const row = node as PaginatedTreeData;
+        const isNodeRow =
+          !node.category && !row.isLoadMore && !row.isLoadingPlaceholder;
+        const skillRowOf = (
+          parentRowId: string,
+          skill: OutlineSkill,
+        ): PaginatedTreeData => ({
+          id: `${parentRowId}${SKILL_ROW_SUFFIX}${skill.name}`,
+          nodeId: node.nodeId,
+          nodeType: node.nodeType,
+          name: `(AI skill) ${skill.title || skill.name}`,
+          category: false,
+          skillRow: true,
+        });
+        for (const skill of (isNodeRow && shownSkills?.get(node.nodeId)) || [])
+          processedNode.children.push(skillRowOf(node.id, skill));
+        // An activity a skill proposes under this node, with its skills.
+        for (const activity of (isNodeRow && shownNew?.get(node.nodeId)) ||
+          []) {
+          const rowId = `${node.id}${NEW_ACTIVITY_ROW_SUFFIX}${activity.nodeId}`;
+          const newRow: PaginatedTreeData = {
+            id: rowId,
+            nodeId: node.nodeId,
+            nodeType: node.nodeType,
+            name: `(New) ${activity.title}`,
+            category: false,
+            newActivityRow: true,
+            children: activity.skills.map((skill) => skillRowOf(rowId, skill)),
+          };
+          processedNode.children.push(newRow);
+        }
+
         return processedNode;
       });
     },
-    [],
+    [shownSkills, shownNew],
   );
 
   const handleLoadMore = useCallback(
@@ -408,6 +509,9 @@ function OutlineView({
 
     const visit = (items: PaginatedTreeData[], path: string[]) => {
       for (const item of items) {
+        // A proposal's row shares its node's nodeId but is not an occurrence
+        // of it.
+        if (isProposalRow(item)) continue;
         const currentPath = [...path, item.id];
         const paths = index.get(item.nodeId);
         if (paths) {
@@ -449,7 +553,7 @@ function OutlineView({
   );
 
   const expandNodeById = useCallback(
-    (targetNodeId: string) => {
+    (targetNodeId: string, expandTargetNode?: boolean) => {
       if (!targetNodeId) return;
 
       const tree = treeRef.current;
@@ -465,6 +569,13 @@ function OutlineView({
         pendingExpansionNodeId.current = targetNodeId;
         return;
       }
+
+      const shouldExpandTarget =
+        expandTargetNode !== undefined
+          ? expandTargetNode
+          : reviewMode ||
+            !!shownSkills?.has(targetNodeId) ||
+            !!shownNew?.has(targetNodeId);
 
       // Expand ALL occurrences by opening all ancestors in their respective paths
       for (const path of paths) {
@@ -485,12 +596,41 @@ function OutlineView({
             }
           }
         }
+
+        if (shouldExpandTarget) {
+          const targetTreeId = path[path.length - 1];
+          tree.open(targetTreeId);
+          const targetNode = tree.get(targetTreeId);
+          if (targetNode) {
+            ensureExpandedWithLazyLoad(targetNode);
+            if (targetNode.children) {
+              for (const child of targetNode.children) {
+                // its collections, and a proposed new activity, so its
+                // skills show
+                if (
+                  (child.data.category || child.data.newActivityRow) &&
+                  !child.isOpen
+                ) {
+                  child.open();
+                }
+              }
+            }
+          }
+        }
       }
 
       hasExpandedSuccessfully.current = true;
       pendingExpansionNodeId.current = null;
     },
-    [treeRef, nodePathIndex, expandAncestorCategories],
+    [
+      treeRef,
+      nodePathIndex,
+      expandAncestorCategories,
+      reviewMode,
+      shownSkills,
+      shownNew,
+      ensureExpandedWithLazyLoad,
+    ],
   );
 
 
@@ -528,6 +668,7 @@ function OutlineView({
   // navigation (focused node changed) from an incidental treeData update caused
   // by expanding an unrelated node — we must NOT scroll in the latter case.
   const lastScrolledNodeIdRef = useRef<string | null>(null);
+  const lastReviewModeRef = useRef(reviewMode);
 
   useEffect(() => {
     const tree = treeRef.current;
@@ -573,7 +714,11 @@ function OutlineView({
     // effect re-fires solely because `treeData` changed (e.g. the user expanded
     // an unrelated node and its children loaded), the outline must stay where it
     // is instead of jumping back to the current node.
-    const isNewNavigation = lastScrolledNodeIdRef.current !== targetNodeId;
+    const reviewModeJustActivated = reviewMode && !lastReviewModeRef.current;
+    lastReviewModeRef.current = reviewMode;
+
+    const isNewNavigation =
+      lastScrolledNodeIdRef.current !== targetNodeId || reviewModeJustActivated;
 
     const rafId = requestAnimationFrame(() => {
       expandNodeById(targetNodeId);
@@ -616,6 +761,7 @@ function OutlineView({
     treeData,
     selectAlign,
     alignRow,
+    reviewMode,
   ]);
 
   // Retry expansion when tab becomes visible, window gains focus, or the URL
@@ -656,8 +802,9 @@ function OutlineView({
     };
 
     const handleHashChange = () => {
-      // Mark expansion as not succeededd so retryExpansion will run
+      // Mark expansion as not succeeded so retryExpansion will run
       hasExpandedSuccessfully.current = false;
+      lastScrolledNodeIdRef.current = null;
       retryExpansion();
     };
 
@@ -1158,10 +1305,12 @@ function OutlineView({
     // highlighted unless the row opts in (a category that is a node itself).
     const isActiveNode =
       node.data.nodeId === currentVisibleNode?.id &&
+      !isProposalRow(node.data) &&
       (!node.data.category || !!(node.data as any).highlightWhenActive);
     const isPulsing =
       !!pulse &&
       node.data.nodeId === pulse.nodeId &&
+      !isProposalRow(node.data) &&
       (!node.data.category || !!(node.data as any).highlightWhenActive);
 
     if (node.data.isLoadingPlaceholder) {
@@ -1364,6 +1513,8 @@ function OutlineView({
               <span
                 className={clsx(styles.nodeLabel, {
                   [styles.mutedLabel]: node.data.task || node.data.comments,
+                  [styles.skillLabel]: node.data.skillRow,
+                  [styles.newActivityLabel]: node.data.newActivityRow,
                   [styles.categoryLabel]: node.data.category,
                   [styles.onetLabel]:
                     !node.data.category && !!node.data.oNetTask,
@@ -1371,6 +1522,7 @@ function OutlineView({
               >
                 <span className={styles.nodeTitle}>{node.data.name}</span>
                 {!node.data.category &&
+                  !isProposalRow(node.data) &&
                   nodesWithComments.has(node.data.nodeId) && (
                     <Tooltip title="You have unread comments" arrow>
                       <ChatIcon className={styles.commentIcon} />
@@ -1408,7 +1560,9 @@ function OutlineView({
                     {(node.data.actionAlternatives || []).join(", ")}
                   </Box>
                 )}
-                {showCopyButton && !node.data.isLoadMore && (
+                {showCopyButton &&
+                  !node.data.isLoadMore &&
+                  !isProposalRow(node.data) && (
                   <CopyTitleButton
                     text={node.data.name}
                     className={COPY_BUTTON_CLASS}
@@ -1541,6 +1695,15 @@ function OutlineView({
                     return;
                   }
                   if (node.data.isLoadMore) {
+                    return;
+                  }
+                  if (isProposalRow(node.data)) {
+                    // Opens the review the proposal is in: of the activity
+                    // the skill belongs to, or of the node a new activity is
+                    // proposed under.
+                    isTreeClickRef.current = true;
+                    treeActivatedNodeIdRef.current = node.data.nodeId;
+                    openReview(node.data.nodeId);
                     return;
                   }
                   isTreeClickRef.current = true;

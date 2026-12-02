@@ -7,15 +7,29 @@ import { NavigateLandingSection } from "./landing/navigate";
 import { useRouter } from "next/router";
 import { ONTOLOGY_APPS } from "@components/lib/CONSTANTS";
 import { createLandingTheme } from "@components/theme/landingTheme";
+import {
+  REVIEW_SUFFIX,
+  ReviewModeContext,
+} from "@components/components/Review/ReviewModeContext";
+import { useAuth } from "@components/components/context/AuthContext";
+import {
+  canOpenOntology,
+  canReviewProposals,
+} from "@components/lib/review/access";
 
-type Mode = "platform" | "navigate";
+type Mode = "platform" | "navigate" | "review";
 
-// Hash: `#<nodeId>` → platform, `#<nodeId>/navigate` → navigator.
+// Hash: `#<nodeId>` → platform, `#<nodeId>/navigate` → navigator,
+// `#<nodeId>/review` → the platform with the proposal review in the
+// content area.
 const parseHash = (raw: string): { nodeId: string; mode: Mode } => {
   const h = raw.replace(/^#/, "");
   if (!h) return { nodeId: "", mode: "platform" };
   if (h.endsWith("/navigate")) {
     return { nodeId: h.slice(0, -"/navigate".length), mode: "navigate" };
+  }
+  if (h.endsWith(REVIEW_SUFFIX)) {
+    return { nodeId: h.slice(0, -REVIEW_SUFFIX.length), mode: "review" };
   }
   return { nodeId: h, mode: "platform" };
 };
@@ -23,6 +37,10 @@ const parseHash = (raw: string): { nodeId: string; mode: Mode } => {
 const SkillsFuture = () => {
   const router = useRouter();
   const theme = useTheme();
+  // A review address opens the review for a proposal reviewer only; anyone
+  // else gets the node's page.
+  const [{ user, isAuthInitialized }] = useAuth();
+  const canReview = canReviewProposals(user?.uname);
 
   const [appName, setAppName] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("platform");
@@ -87,32 +105,43 @@ const SkillsFuture = () => {
     if (typeof window === "undefined") return;
     const { nodeId } = parseHash(window.location.hash);
     const target = nodeId ? `#${nodeId}` : "";
-    window.history.pushState(
-      null,
-      "",
-      `${window.location.pathname}${target}`,
-    );
+    window.history.pushState(null, "", `${window.location.pathname}${target}`);
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   }, []);
 
-  if (!appName) return null;
+  // An ontology only some accounts may open: anyone else is sent to the
+  // default one, once it is known who is signed in.
+  const allowed = canOpenOntology(appName, user?.uname);
+  useEffect(() => {
+    if (!appName || !isAuthInitialized || allowed) return;
+    router.replace(`/${ONTOLOGY_APPS[0].id.replaceAll(" ", "_")}`);
+  }, [appName, isAuthInitialized, allowed]);
+
+  // Nothing of it is drawn until then.
+  if (!appName || !allowed) return null;
 
   const tabTitle =
     (mode === "navigate"
-      ? navigatorTitle ?? platformTitle
-      : platformTitle ?? navigatorTitle) ?? "Ontology of Collective Intelligence";
+      ? (navigatorTitle ?? platformTitle)
+      : (platformTitle ?? navigatorTitle)) ??
+    "Ontology of Collective Intelligence";
+  const reviewing = mode === "review" && canReview;
+  const title =
+    reviewing && platformTitle ? `Review · ${platformTitle}` : tabTitle;
 
   return (
     <>
       <Head>
-        <title>{tabTitle}</title>
+        <title>{title}</title>
       </Head>
-      <Box sx={{ display: mode === "platform" ? "block" : "none" }}>
-        <Ontology
-          appName={appName}
-          onOpenInNavigator={openInNavigator}
-          onFocusedTitleChange={setPlatformTitle}
-        />
+      <Box sx={{ display: mode === "navigate" ? "none" : "block" }}>
+        <ReviewModeContext.Provider value={reviewing}>
+          <Ontology
+            appName={appName}
+            onOpenInNavigator={openInNavigator}
+            onFocusedTitleChange={setPlatformTitle}
+          />
+        </ReviewModeContext.Provider>
       </Box>
       {hasVisitedNavigator && (
         <Box sx={{ display: mode === "navigate" ? "block" : "none" }}>

@@ -230,6 +230,13 @@ export const ONTOLOGY_APPS: any = development
         group: "main",
       },
       {
+        id: "final-hierarchy-and-development-copy",
+        name: "Final Hierarchy and Development Version (With AI Skills)",
+        type: "other",
+        editAccess: true,
+        group: "main",
+      },
+      {
         id: "sandbox",
         name: "Sandbox (Final Hierarchy with O*Net)",
         type: "other",
