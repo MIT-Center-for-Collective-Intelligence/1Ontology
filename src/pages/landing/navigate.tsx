@@ -33,7 +33,9 @@ import {
   query as firestoreQuery,
   where,
 } from "firebase/firestore";
-import NodeCompass from "../../components/NodBody/NodeCompass";
+import NodeCompass, {
+  compassONetKey,
+} from "../../components/NodBody/NodeCompass";
 import NodeGraph from "../../components/NodBody/NodeGraph";
 import SunburstNav from "../../components/OntologyComponents/SunburstNav";
 import { AiPanel } from "./_components/AiPanel";
@@ -364,6 +366,49 @@ export const NavigateLandingSection = ({
   // Navigate to a node. If it isn't cached locally, fetch it first and
   // only then swap the focused id — the previous view stays put during
   // the fetch (no jarring full-page loader between navigations).
+  // The compass reads a satellite's O*NET flag from this cache, so the
+  // focused node's direct links are fetched as soon as it changes. Their
+  // titles come from the link entries; the fetch is only needed for flags.
+  useEffect(() => {
+    const focused = activeId ? nodes[activeId] : null;
+    if (!focused) return;
+    const ids = new Set<string>();
+    const collect = (cols?: ICollection[] | null) => {
+      for (const c of cols ?? []) {
+        for (const n of c?.nodes ?? []) if (n?.id) ids.add(n.id);
+      }
+    };
+    collect(focused.generalizations);
+    collect(focused.specializations);
+    collect(focused.properties?.isPartOf as ICollection[] | undefined);
+    collect(focused.properties?.parts as ICollection[] | undefined);
+    const missing = [...ids].filter((id) => !nodes[id]).slice(0, 40);
+    if (!missing.length) return;
+    let cancelled = false;
+    const db = getFirestore();
+    Promise.allSettled(
+      missing.map(async (id) => {
+        const snap = await getDoc(doc(collection(db, NODES), id));
+        return snap.exists()
+          ? ({ id: snap.id, ...snap.data() } as INode)
+          : null;
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const loaded: { [id: string]: INode } = {};
+      for (const r of results)
+        if (r.status === "fulfilled" && r.value) loaded[r.value.id] = r.value;
+      if (Object.keys(loaded).length)
+        setNodes((prev) => ({ ...loaded, ...prev }));
+    });
+    return () => {
+      cancelled = true;
+    };
+    // `nodes` is intentionally not a dependency: this runs once per focused
+    // node, not on every cache write.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
+
   const navigateToNode = useCallback(
     async (id: string) => {
       if (!id) return;
@@ -575,6 +620,9 @@ export const NavigateLandingSection = ({
 
   const activeNode = nodes[activeId];
   const description = getDescription(activeNode);
+  // The compass re-renders when this changes, so a satellite fetched after
+  // the focused node still gets its orange O*NET text.
+  const compassKey = compassONetKey(activeNode, nodes);
 
   const axisColors = {
     generalizations: isDark ? "#bc8cff" : "#8250df",
@@ -1043,6 +1091,7 @@ export const NavigateLandingSection = ({
             <NodeCompass
               currentVisibleNode={activeNode}
               relatedNodes={nodes}
+              onetKey={compassKey}
               navigateToNode={navigateToNode}
               borderless
             />

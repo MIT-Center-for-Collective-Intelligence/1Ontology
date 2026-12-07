@@ -24,6 +24,10 @@ import "@xyflow/react/dist/style.css";
 import { useTheme } from "@mui/material";
 import CopyTitleButton from "./CopyTitleButton";
 import { wrapLabel } from "@components/lib/utils/wrapLabel";
+import {
+  ONET_ACTIVE_FILL,
+  ONET_TEXT_COLOR,
+} from "@components/lib/CONSTANTS";
 import styles from "./ClustersGraph.module.css";
 
 export type ClustersGraphRow = {
@@ -42,7 +46,8 @@ type ClustersGraphProps = {
   selectedId: string | null;
   pulse: { nodeId: string; key: number } | null;
   maxLabelChars: number;
-  oNetTaskFill: string;
+  /** Border and text color for nodes marked `oNetTask`. */
+  oNetTaskColor: string;
   onNodeClick: (key: string, isCategory: boolean) => void;
   onToggle: (key: string) => void;
   onShowHidden: (key: string) => void;
@@ -57,6 +62,11 @@ type ClusterNodeData = {
   fill: string;
   isCategory: boolean;
   isSelected: boolean;
+  /** O*NET tasks keep the default fill and get an orange border and text. */
+  isONet: boolean;
+  oNetTaskColor: string;
+  /** The label's color; the default text color on the selected fill. */
+  labelColor?: string;
   badgeCount: number;
   badgeKind: "expand" | "hidden";
   pulseKey: number | null;
@@ -136,7 +146,7 @@ const layoutGraph = ({
   selectedId,
   pulse,
   maxLabelChars,
-  oNetTaskFill,
+  oNetTaskColor,
 }: Omit<
   ClustersGraphProps,
   "onNodeClick" | "onToggle" | "onShowHidden"
@@ -184,15 +194,20 @@ const layoutGraph = ({
       lines,
       width,
       height,
+      // An active O*NET task gets the pale fill so its dark-orange text
+      // reads; the border and text carry the color everywhere.
       fill: isSelected
-        ? SELECTED_FILL
+        ? row.oNetTask
+          ? ONET_ACTIVE_FILL
+          : SELECTED_FILL
         : row.category
           ? CATEGORY_FILL
-          : row.oNetTask
-            ? oNetTaskFill
-            : DEFAULT_FILL,
+          : DEFAULT_FILL,
       isCategory: row.category,
       isSelected,
+      isONet: !!row.oNetTask,
+      oNetTaskColor,
+      labelColor: row.oNetTask ? ONET_TEXT_COLOR : undefined,
       badgeCount: isExpanded ? (hiddenCounts[key] ?? 0) : row.children.length,
       badgeKind: isExpanded ? "hidden" : "expand",
       pulseKey: pulse && pulse.nodeId === key ? pulse.key : null,
@@ -272,7 +287,14 @@ const ClusterNodeView = memo(({ data }: NodeProps<ClusterNode>) => {
   return (
     <div
       className={`${styles.node} ${data.isSelected ? styles.selected : ""}`}
-      style={{ width: data.width, height: data.height, background: data.fill }}
+      style={{
+        width: data.width,
+        height: data.height,
+        background: data.fill,
+        ...(data.isONet
+          ? { borderColor: data.oNetTaskColor }
+          : {}),
+      }}
     >
       <Handle
         type="target"
@@ -280,7 +302,16 @@ const ClusterNodeView = memo(({ data }: NodeProps<ClusterNode>) => {
         className={styles.handle}
         isConnectable={false}
       />
-      <span className={styles.label}>{data.lines.join("\n")}</span>
+      <span
+        className={styles.label}
+        style={
+          data.labelColor
+            ? { color: data.labelColor, fontWeight: 700 }
+            : undefined
+        }
+      >
+        {data.lines.join("\n")}
+      </span>
       <CopyTitleButton
         text={data.title}
         className={`nodrag nopan ${styles.copy}`}
@@ -331,7 +362,7 @@ const ClustersGraphCanvas = (props: ClustersGraphProps) => {
     selectedId,
     pulse,
     maxLabelChars,
-    oNetTaskFill,
+    oNetTaskColor,
     onNodeClick,
     onToggle,
     onShowHidden,
@@ -349,9 +380,9 @@ const ClustersGraphCanvas = (props: ClustersGraphProps) => {
         selectedId,
         pulse,
         maxLabelChars,
-        oNetTaskFill,
+        oNetTaskColor,
       }),
-    [tree, expanded, hiddenCounts, selectedId, pulse, maxLabelChars, oNetTaskFill],
+    [tree, expanded, hiddenCounts, selectedId, pulse, maxLabelChars, oNetTaskColor],
   );
 
   const hoveredEdge = useMemo(

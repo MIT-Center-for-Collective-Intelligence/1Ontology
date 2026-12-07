@@ -103,7 +103,7 @@ import {
 } from "@components/types/INode";
 import { NODES, NODES_LOGS } from "@components/lib/firestoreClient/collections";
 import NodeBody from "../NodBody/NodeBody";
-import NodeCompass from "../NodBody/NodeCompass";
+import NodeCompass, { compassONetKey } from "../NodBody/NodeCompass";
 
 import {
   generateUniqueTitle,
@@ -528,6 +528,12 @@ const Node = ({
   readOnly = false,
 }: INodeProps) => {
   const isONetNode = !!currentVisibleNode?.oNetTask;
+  // The compass re-renders when this changes, so a neighbor's O*NET flag
+  // arriving late still turns its text orange.
+  const compassKey = useMemo(
+    () => compassONetKey(currentVisibleNode, relatedNodes),
+    [currentVisibleNode, relatedNodes],
+  );
   const locked = lockedProp || isONetNode || readOnly;
   const enableEdit = isONetNode || readOnly ? false : enableEditProp;
   // const [newTitle, setNewTitle] = useState<string>("");
@@ -2172,6 +2178,7 @@ const Node = ({
                   <NodeCompass
                     currentVisibleNode={currentVisibleNode}
                     relatedNodes={relatedNodes}
+                    onetKey={compassKey}
                     navigateToNode={navigateToNode}
                     requireModifierToZoom
                     appName={appName}

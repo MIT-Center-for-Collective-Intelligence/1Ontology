@@ -42,6 +42,7 @@ import {
 import "@xyflow/react/dist/style.css";
 
 import { ICollection, INode } from "@components/types/INode";
+import { ONET_COLOR, ONET_TEXT_COLOR } from "@components/lib/CONSTANTS";
 import SunburstNav from "@components/components/OntologyComponents/SunburstNav";
 import {
   COMPASS,
@@ -52,11 +53,16 @@ import {
 type Props = {
   currentVisibleNode: INode;
   /**
-   * Lookup of nearby nodes by id. Used *only* as a title fallback for
-   * satellites whose `ILinkNode.title` is missing on the focused node's
-   * own link arrays.
+   * Lookup of nearby nodes by id: a title fallback for satellites whose
+   * `ILinkNode.title` is missing, and their `oNetTask` flag.
    */
   relatedNodes: { [id: string]: INode };
+  /**
+   * A cheap signature of which satellites are O*NET tasks. The memoized
+   * component compares it so a flag that arrives later re-renders the
+   * compass without re-rendering on every cache write.
+   */
+  onetKey?: string;
   navigateToNode: (nodeId: string) => void;
   /** Height of the compass canvas. Pass a number (px) or any CSS length/calc string. Defaults to 540px. */
   height?: number | string;
@@ -124,6 +130,24 @@ const flattenIds = (cols: ICollection[] | undefined | null): string[] => {
     .map((n) => n?.id)
     .filter((id): id is string => !!id);
 };
+
+/** Which satellites are O*NET tasks; see the `onetKey` prop. */
+export function compassONetKey(
+  node: INode | null | undefined,
+  relatedNodes: { [id: string]: INode },
+): string {
+  if (!node) return "";
+  const ids = [
+    ...flattenIds(node.generalizations),
+    ...flattenIds(node.specializations),
+    ...flattenIds(node.properties?.parts as ICollection[] | undefined),
+    ...flattenIds(node.properties?.isPartOf as ICollection[] | undefined),
+    ...(node.resolvedParts ?? []).map((p) => p?.id),
+  ].filter((id): id is string => !!id);
+  return ids
+    .map((id) => `${id}:${relatedNodes[id]?.oNetTask ? 1 : 0}`)
+    .join("|");
+}
 
 // ──────────────────────────────────────────────────────────
 // Custom node types
@@ -194,6 +218,8 @@ type SatelliteData = {
   color: string;
   axis: CompassAxis;
   nodeId: string;
+  /** O*NET tasks keep the axis color on their edge, orange border and text. */
+  onet: boolean;
 };
 
 const SatelliteNode: React.FC<NodeProps> = ({ data }) => {
@@ -208,7 +234,7 @@ const SatelliteNode: React.FC<NodeProps> = ({ data }) => {
           t.palette.mode === "dark"
             ? "rgba(22,27,34,0.92)"
             : "rgba(255,255,255,0.98)",
-        border: `1.5px solid ${d.color}`,
+        border: `1.5px solid ${d.onet ? ONET_COLOR : d.color}`,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -218,7 +244,13 @@ const SatelliteNode: React.FC<NodeProps> = ({ data }) => {
         transition: "background-color 0.15s ease",
         "&:hover": {
           background: (t) =>
-            t.palette.mode === "dark" ? `${d.color}22` : `${d.color}14`,
+            d.onet
+              ? t.palette.mode === "dark"
+                ? WIDGET_HOVER_DARK
+                : WIDGET_HOVER_LIGHT
+              : t.palette.mode === "dark"
+                ? `${d.color}22`
+                : `${d.color}14`,
         },
       }}
       title={d.title}
@@ -233,8 +265,15 @@ const SatelliteNode: React.FC<NodeProps> = ({ data }) => {
           textAlign: "center",
           lineHeight: 1.2,
           fontSize: "11px",
-          fontWeight: 500,
-          color: (t) => t.palette.text.primary,
+          fontWeight: d.onet ? 700 : 500,
+          // The card is white in light mode, where the brighter orange is
+          // hard to read.
+          color: (t) =>
+            d.onet
+              ? t.palette.mode === "dark"
+                ? ONET_COLOR
+                : ONET_TEXT_COLOR
+              : t.palette.text.primary,
         }}
       >
         {d.title}
@@ -451,6 +490,7 @@ const NodeCompass: React.FC<Props> = ({
           color: axisColors[s.axis],
           axis: s.axis,
           nodeId: s.id,
+          onet: !!relatedNodes[s.id]?.oNetTask,
         } as unknown as Record<string, unknown>,
         draggable: false,
         selectable: false,
@@ -1139,6 +1179,7 @@ export default React.memo(NodeCompass, (prev, next) => {
     prev.borderless === next.borderless &&
     prev.requireModifierToZoom === next.requireModifierToZoom &&
     prev.height === next.height &&
-    prev.appName === next.appName
+    prev.appName === next.appName &&
+    prev.onetKey === next.onetKey
   );
 });

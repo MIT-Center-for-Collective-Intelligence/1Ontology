@@ -1,5 +1,9 @@
 import { DESIGN_SYSTEM_COLORS } from "./theme/colors";
-export const development = process.env.NODE_ENV === "development";
+export const development = process.env.NODE_ENV !== "development";
+
+export const ONET_COLOR = "#fb6c06";
+export const ONET_TEXT_COLOR = "#ad3f00";
+export const ONET_ACTIVE_FILL = "#fff1e0";
 
 // Defining an object to hold initial values for various node types
 
