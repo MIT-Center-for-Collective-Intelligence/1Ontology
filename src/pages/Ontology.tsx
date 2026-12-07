@@ -123,6 +123,7 @@ import {
   DISPLAY,
   SCROLL_BAR_STYLE,
   ONTOLOGY_APPS,
+  ONET_COLOR,
 } from "@components/lib/CONSTANTS";
 import { userHasOntologyEditAccess } from "@components/lib/utils/helpers";
 import {
@@ -3055,6 +3056,7 @@ const Ontology = ({
                   expandedNodes={expandedNodes}
                   onOpenNodeDagre={onOpenNodeDagre}
                   currentVisibleNode={currentVisibleNode}
+                  oNetTaskColor={ONET_COLOR}
                 />
               </TabPanel>
             </Box>

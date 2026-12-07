@@ -823,7 +823,7 @@ const GRAPH_LABEL_MAX_CHARS = 28;
 const GRAPH_CHILD_CAP = 30;
 const ACCENT = "#ff8a1f";
 /** Same orange the outline uses for O*NET task text (.onetLabel). */
-const ONET_TASK_FILL = "#fb6c06";
+const ONET_TASK_COLOR = "#fb6c06";
 const ACCENT_GRADIENT = "linear-gradient(180deg, #ffb15c 0%, #ff8a1f 100%)";
 
 // Same border as the outline's tree container (the theme divider is harsher).
@@ -877,7 +877,8 @@ const NO_PAGE_SCROLL = (
 const GRAPH_LEGEND = [
   { label: "Activity", fill: DEFAULT_FILL },
   { label: "Collection", fill: CATEGORY_FILL },
-  { label: "O*NET task", fill: ONET_TASK_FILL },
+  // O*NET tasks are marked by an orange border and text, not a fill.
+  { label: "O*NET task", fill: "#fff1e0", stroke: ONET_TASK_COLOR },
 ];
 
 const GraphHint = () => (
@@ -903,7 +904,7 @@ const GraphHint = () => (
       pointerEvents: "none",
     }}
   >
-    {GRAPH_LEGEND.map(({ label, fill }) => (
+    {GRAPH_LEGEND.map(({ label, fill, stroke }) => (
       <Box
         key={label}
         sx={{ display: "flex", alignItems: "center", gap: 0.75 }}
@@ -914,7 +915,9 @@ const GraphHint = () => (
             height: 10,
             borderRadius: "50%",
             bgcolor: fill,
-            border: "1px solid rgba(0,0,0,0.35)",
+            border: stroke
+              ? `1.5px solid ${stroke}`
+              : "1px solid rgba(0,0,0,0.35)",
             flexShrink: 0,
           }}
         />
@@ -1616,7 +1619,7 @@ function OntTree() {
             selectedId={graphInputs.currentVisibleNode?.id ?? null}
             pulse={graphVisible ? pulse : null}
             maxLabelChars={GRAPH_LABEL_MAX_CHARS}
-            oNetTaskFill={ONET_TASK_FILL}
+            oNetTaskColor={ONET_TASK_COLOR}
             onNodeClick={onGraphNodeClick}
             onToggle={toggleGraphNode}
             onShowHidden={showHiddenGraphChildren}

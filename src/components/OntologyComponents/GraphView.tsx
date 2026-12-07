@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as d3 from "d3";
 import dagreD3 from "dagre-d3";
 import { TreeData } from "@components/types/INode";
+import {
+  ONET_ACTIVE_FILL,
+  ONET_TEXT_COLOR,
+} from "@components/lib/CONSTANTS";
 
 type GraphZoomState = {
   translateX: number;
@@ -21,8 +25,8 @@ type GraphViewProps = {
   height?: number | string;
   /** When set, the initial fit-to-screen zoom never goes above this scale. */
   maxFitScale?: number;
-  /** When set, nodes marked `oNetTask` are filled with this color. */
-  oNetTaskFill?: string;
+  /** When set, nodes marked `oNetTask` get this border and text color. */
+  oNetTaskColor?: string;
 };
 
 // Breaks a label into lines of at most `maxChars` characters, at spaces where
@@ -76,7 +80,7 @@ const GraphView = ({
   maxLabelChars,
   height = SVG_HEIGHT,
   maxFitScale,
-  oNetTaskFill,
+  oNetTaskColor,
 }: GraphViewProps) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [graph, setGraph] = useState<any>(null);
@@ -103,26 +107,47 @@ const GraphView = ({
     setZoomState(nextZoomState);
   }, []);
 
+  /** O*NET tasks get an orange border and text, not a colored fill. */
+  const isONetNode = useCallback(
+    (node: TreeData) =>
+      !!oNetTaskColor && !node.category && !!node.oNetTask,
+    [oNetTaskColor],
+  );
+
   const getNodeFill = useCallback(
     (node: TreeData, nodeId: string): string => {
+      // Program green leaves dark-orange text only 1.6:1; the active O*NET
+      // task gets a pale orange fill instead.
       if (currentVisibleNode?.id === nodeId) {
-        return ACTIVE_NODE_FILL;
-      }
-      if (oNetTaskFill && !node.category && node.oNetTask) {
-        return oNetTaskFill;
+        return isONetNode(node) ? ONET_ACTIVE_FILL : ACTIVE_NODE_FILL;
       }
       return node.category ? CATEGORY_NODE_FILL : DEFAULT_NODE_FILL;
     },
-    [currentVisibleNode?.id, oNetTaskFill],
+    [currentVisibleNode?.id, isONetNode],
+  );
+
+  /** O*NET tasks get bold dark-orange text, on white or the active fill. */
+  const getLabelStyle = useCallback(
+    (node: TreeData): string =>
+      isONetNode(node)
+        ? `fill: ${ONET_TEXT_COLOR}; font-weight: 700; cursor: pointer;`
+        : "fill: black; cursor: pointer;",
+    [isONetNode],
   );
 
   const getNodeStyle = useCallback(
     (node: TreeData, nodeId: string): string => {
-      const strokeColor =
-        currentVisibleNode?.id === nodeId ? ACTIVE_STROKE : DEFAULT_STROKE;
-      return `fill: ${getNodeFill(node, nodeId)}; stroke: ${strokeColor}; stroke-width: 0.1px; cursor: pointer;`;
+      const onet = isONetNode(node);
+      const active = currentVisibleNode?.id === nodeId;
+      const strokeColor = onet
+        ? oNetTaskColor
+        : active
+          ? ACTIVE_STROKE
+          : DEFAULT_STROKE;
+      const strokeWidth = onet ? (active ? 2.5 : 1.5) : 0.1;
+      return `fill: ${getNodeFill(node, nodeId)}; stroke: ${strokeColor}; stroke-width: ${strokeWidth}px; cursor: pointer;`;
     },
-    [currentVisibleNode?.id, getNodeFill],
+    [currentVisibleNode?.id, getNodeFill, isONetNode, oNetTaskColor],
   );
 
   const toggleExpandedNode = useCallback(
@@ -274,7 +299,7 @@ const GraphView = ({
             ? wrapLabel(node.name, maxLabelChars)
             : node.name,
           style: getNodeStyle(node, nodeId),
-          labelStyle: `fill: ${"black"}; cursor: pointer;`, // Set style for the node label.
+          labelStyle: getLabelStyle(node), // Set style for the node label.
           shape: "rect", // Set the shape to rectangle
           rx: NODE_RADIUS, // Horizontal radius for rounded corners
           ry: NODE_RADIUS, // Vertical radius for rounded corners
@@ -301,7 +326,13 @@ const GraphView = ({
         }
       }
     },
-    [expandedNodes, getNodeId, getNodeStyle, maxLabelChars],
+    [
+      expandedNodes,
+      getNodeId,
+      getNodeStyle,
+      getLabelStyle,
+      maxLabelChars,
+    ],
   );
 
   // Helper function to find all ancestor node IDs for a target node
