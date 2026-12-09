@@ -25,7 +25,7 @@ cd "$(dirname "$0")"
 
 PROJECT=ontology-41607
 REGION=us-central1
-REPOSITORY=ontology
+REPOSITORY=ontology-repo
 TAG=pending
 HEALTH_TIMEOUT=180 # seconds to wait for a revision to answer
 
