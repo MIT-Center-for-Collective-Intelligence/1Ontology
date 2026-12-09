@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Divider, Typography, useTheme } from "@mui/material";
 import MarkdownRender from "./MarkdownRender";
-import SimpleEditor from "../YJSEditor/SimpleEditor";
 import YjsEditor from "../YJSEditor/YjsEditor";
 import MarkdownToolbar from "./MarkdownToolbar";
 import Quill from "quill";
@@ -11,27 +10,22 @@ interface MarkdownEditorProps {
     text: string;
     property: string;
     structured: boolean;
-    onSave: (content: string) => void;
   };
   mode: {
     isPreview: boolean;
-    useWebsocket: boolean;
-    reference: any;
   };
   editor: {
     autoFocus: boolean;
     cursorPosition: any;
-    onCursorChange: Function;
     checkDuplicateTitle: Function;
-    saveChangeHistory: Function;
   };
   collaborationData: {
     fullName: string;
+    /** The signed-in user's uname: their cursor's colour and history entries. */
+    username: string;
     nodeId: string;
-    randomProminentColor: string;
   };
   setEditorContent: any;
-  pendingInheritanceMessage?: any;
   placeholder?: string;
 }
 
@@ -41,7 +35,6 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   editor,
   collaborationData,
   setEditorContent,
-  pendingInheritanceMessage,
   placeholder,
 }) => {
   const theme = useTheme();
@@ -128,33 +121,20 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
                   : "rgba(0, 0, 0, 0.02)",
             }}
           >
-            {mode.useWebsocket ? (
-              <YjsEditor
-                fullname={collaborationData.fullName}
-                property={content.property}
-                nodeId={collaborationData.nodeId}
-                color={collaborationData.randomProminentColor}
-                structured={content.structured}
-                autoFocus={editor.autoFocus}
-                cursorPosition={editor.cursorPosition}
-                saveChangeHistory={editor.saveChangeHistory}
-                checkDuplicateTitle={editor.checkDuplicateTitle}
-                onEditorReady={handleEditorReady}
-                setEditorContent={setEditorContent}
-                pendingInheritanceMessage={pendingInheritanceMessage}
-                fallbackContent={content.text}
-                placeholder={placeholder}
-              />
-            ) : (
-              <SimpleEditor
-                property={content.property}
-                text={content.text}
-                breakInheritance={content.onSave}
-                nodeId={collaborationData.nodeId}
-                setCursorPosition={editor.onCursorChange}
-                onEditorReady={handleEditorReady}
-              />
-            )}
+            <YjsEditor
+              fullname={collaborationData.fullName}
+              username={collaborationData.username}
+              property={content.property}
+              nodeId={collaborationData.nodeId}
+              structured={content.structured}
+              autoFocus={editor.autoFocus}
+              cursorPosition={editor.cursorPosition}
+              checkDuplicateTitle={editor.checkDuplicateTitle}
+              onEditorReady={handleEditorReady}
+              setEditorContent={setEditorContent}
+              fallbackContent={content.text}
+              placeholder={placeholder}
+            />
           </Box>
 
           {content.property !== "title" && !!content.text.trim() && (

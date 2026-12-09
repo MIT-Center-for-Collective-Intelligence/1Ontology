@@ -8,7 +8,11 @@ import React, {
 import CloseIcon from "@mui/icons-material/Close";
 import HistoryIcon from "@mui/icons-material/History";
 import NoteAltOutlinedIcon from "@mui/icons-material/NoteAltOutlined";
-import { openReview, useReviewMode } from "../Review/ReviewModeContext";
+import {
+  exitReview,
+  openReview,
+  useReviewMode,
+} from "../Review/ReviewModeContext";
 import { canReviewProposals } from "@components/lib/review/access";
 import ProposalList from "../Review/ProposalList";
 import CircularProgress from "@mui/material/CircularProgress";
@@ -266,6 +270,47 @@ const ToolbarSidebar = ({
           }`.trim() || uname,
     [activeUsers],
   );
+
+  /**
+   * Closes the sidebar. Closing the proposal review's sidebar also leaves the
+   * review, so the page shows the node again instead of the review workspace
+   * (the review is a mode of the same node, read from the hash).
+   */
+  const closeSidebar = useCallback(() => {
+    // Only the proposal review's sidebar leaves the review; closing another
+    // sidebar during a review keeps the reviewer where they are.
+    const leavesReview = reviewMode && activeSidebar === "proposalReview";
+    setActiveSidebar(null);
+    setOpenLogsFor(null);
+    setCurrentImprovement(null);
+    setSelectedDiffNode(null);
+    if (leavesReview) {
+      const target = previousNodeId || currentVisibleNode?.id;
+      if (target) exitReview(target);
+      setPreviousNodeId("");
+      return;
+    }
+    if (previousNodeId) {
+      // Checks if the node is deleted (null or undefined)
+      if (relatedNodes[currentVisibleNode?.id] == null) {
+        navigateToNode(previousNodeId);
+      } else {
+        navigateToNode(currentVisibleNode?.id);
+      }
+      setPreviousNodeId("");
+    }
+  }, [
+    activeSidebar,
+    currentVisibleNode?.id,
+    navigateToNode,
+    previousNodeId,
+    relatedNodes,
+    reviewMode,
+    setActiveSidebar,
+    setCurrentImprovement,
+    setOpenLogsFor,
+    setSelectedDiffNode,
+  ]);
 
   const StyledDialogPaper = styled(Paper)(({ theme }) => ({
     borderRadius: "20px",
@@ -2220,21 +2265,7 @@ const ToolbarSidebar = ({
             {user && (
               <Tooltip title={`Close ${getHeaderTitle || "Sidebar"}`}>
                 <IconButton
-                  onClick={() => {
-                    setActiveSidebar(null);
-                    setOpenLogsFor(null);
-                    setCurrentImprovement(null);
-                    setSelectedDiffNode(null);
-                    if (previousNodeId) {
-                      // Checks if the node is deleted (null or undefined)
-                      if (relatedNodes[currentVisibleNode?.id] == null) {
-                        navigateToNode(previousNodeId);
-                      } else {
-                        navigateToNode(currentVisibleNode?.id);
-                      }
-                      setPreviousNodeId("");
-                    }
-                  }}
+                  onClick={closeSidebar}
                   sx={{
                     ml: "auto",
                     zIndex: 100,
@@ -2354,11 +2385,9 @@ const ToolbarSidebar = ({
                 // The panel lists the nodes with proposals; one opens its
                 // review. For the proposal reviewers only.
                 onClick={() =>
-                  setActiveSidebar(
-                    activeSidebar === "proposalReview"
-                      ? null
-                      : "proposalReview",
-                  )
+                  activeSidebar === "proposalReview"
+                    ? closeSidebar()
+                    : setActiveSidebar("proposalReview")
                 }
                 text="Proposal review"
                 toolbarIsOpen={hovered}

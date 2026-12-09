@@ -1,0 +1,17 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Merge these into the app's rules; this file is an example, not a
+    // replacement. All three collections belong to the server alone, and the
+    // admin SDK (the server) bypasses rules.
+    match /yjsStates/{doc} {
+      allow read, write: if false;
+    }
+    match /serverConfig/{doc} {
+      allow read, write: if false;
+    }
+    match /users/{uid}/contributions/{doc} {
+      allow read, write: if false;
+    }
+  }
+}

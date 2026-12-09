@@ -1,0 +1,8 @@
+# What `gcloud builds submit` leaves out of the build upload.
+node_modules
+npm-debug.log
+.env
+.env.*
+test
+# The image builds its own.
+dist

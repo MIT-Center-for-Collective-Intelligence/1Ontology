@@ -43,7 +43,6 @@ import {
 } from "@components/lib/utils/helpers";
 import { useAuth } from "../context/AuthContext";
 import { generateUniqueTitle } from "@components/lib/utils/string.utils";
-import { development } from "@components/lib/CONSTANTS";
 import { newId } from "@components/lib/utils/newFirestoreId";
 import { triggerUpdateDerivedPaths } from "@components/lib/utils/triggerUpdateDerivedPaths";
 import FullPageLogoLoading from "../layouts/FullPageLogoLoading";
@@ -314,32 +313,8 @@ const Improvements = ({
           [`inheritance.${property}.title`]: "",
         });
       }
-      try {
-        const serverURL = development
-          ? process.env.NEXT_PUBLIC_DEV_WS_SERVER
-          : process.env.NEXT_PUBLIC_WS_SERVER;
-
-        const response = await fetch(
-          `http://${serverURL}/update/${nodeId}-${property}`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              newValue,
-            }),
-          },
-        );
-
-        if (response.ok) {
-          await response.json();
-        } else {
-          await response.json();
-        }
-      } catch (error) {
-        console.error(error);
-      }
+      // An editor open on this field picks the change up: the collaborative
+      // editing server follows the node in Firestore.
 
       if (nodeData.inheritance && !!nodeData.inheritance[property]?.ref) {
         await updateInheritance({

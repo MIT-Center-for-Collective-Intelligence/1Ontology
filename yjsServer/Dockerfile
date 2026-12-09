@@ -1,20 +1,26 @@
-# Use an official Node.js runtime as a parent image
-FROM node:18-alpine
+# Build the TypeScript server where npm runs, then keep only its JavaScript
+# and its production dependencies in the image.
+FROM node:20-alpine AS build
 
-# Set the working directory in the container
 WORKDIR /usr/src/app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json tsconfig.build.json ./
+COPY server.ts ./
+COPY lib ./lib
+RUN npm run build
 
-# Copy package.json and package-lock.json files to install dependencies
-COPY package*.json ./
+FROM node:20-alpine
 
-# Install the application dependencies
-RUN npm install --only=production
+WORKDIR /usr/src/app
+ENV NODE_ENV=production
 
-# Copy the rest of the app's source code into the container
-COPY . .
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+# Only the built server's code: no keys, no tests.
+COPY --from=build /usr/src/app/dist ./dist
 
-# Expose the port your app will run on (PORT 3000 is the default, overridden by Google Cloud Run)
-EXPOSE 3000
-
-# Command to run the app
-CMD ["node", "server.js"]
+USER node
+# Cloud Run sets PORT (8080 by default).
+EXPOSE 8080
+CMD ["node", "dist/server.js"]

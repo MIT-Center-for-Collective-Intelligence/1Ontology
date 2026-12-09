@@ -22,6 +22,17 @@ export const openReview = (nodeId: string) => {
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 };
 
+/** Leaves a node's review for the node itself, which is the same page in
+ * platform mode. */
+export const exitReview = (nodeId: string) => {
+  if (typeof window === "undefined") return;
+  const target = `#${nodeId}`;
+  if (window.location.hash !== target) {
+    window.history.pushState(null, "", `${window.location.pathname}${target}`);
+  }
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+};
+
 /** Sent when proposals were written, so what counts them counts again. */
 export const PROPOSALS_SAVED = "review-proposals-saved";
 export const proposalsSaved = () => {

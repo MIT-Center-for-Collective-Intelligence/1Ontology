@@ -1,4 +1,4 @@
-import { db } from "@components/lib/firestoreServer/admin";
+import { admin, db } from "@components/lib/firestoreServer/admin";
 import { ICollection, INode } from "@components/types/INode";
 import { NextApiRequest, NextApiResponse } from "next";
 import { ChromaClient } from "chromadb";
@@ -85,10 +85,27 @@ const sanitizeCollectionName = (title: string) => {
       .slice(0, 512) || "default_collection"
   );
 };
+const SECRET_CACHE_MS = 5 * 60 * 1000;
+let cachedSecret: { secret: string; at: number } | null = null;
+
+/**
+ * The server-only secret the collab server presents, kept in Firestore
+ * (`serverConfig/reindex`) where browsers are denied. The collab server
+ * creates it at startup.
+ */
+async function reindexSecret(): Promise<string> {
+  if (cachedSecret && Date.now() - cachedSecret.at < SECRET_CACHE_MS)
+    return cachedSecret.secret;
+  const snap = await db.collection("serverConfig").doc("reindex").get();
+  const secret = snap.exists ? String(snap.data()?.secret || "") : "";
+  cachedSecret = { secret, at: Date.now() };
+  return secret;
+}
+
 const cors = Cors({
   origin: "*",
-  methods: ["GET", "POST", "PUT", "DELETE"],
-  allowedHeaders: ["Content-Type", "Authorization"],
+  methods: ["POST", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "x-reindex-secret"],
   optionsSuccessStatus: 200,
 });
 const runMiddleware = (req: any, res: any, fn: any) => {
@@ -103,11 +120,35 @@ const runMiddleware = (req: any, res: any, fn: any) => {
 };
 async function handler(req: NextApiRequest, res: NextApiResponse) {
   try {
-    const { nodeId, update, deleted } = req.body;
     await runMiddleware(req, res, cors);
-    if (development) {
-      res.status(200).json({});
+    if (req.method === "OPTIONS") return res.status(204).end();
+    if (req.method !== "POST") {
+      return res.status(405).json({ error: "POST only" });
     }
+    // The collab server presents its server-only secret. The app's own
+    // callers (an accepted improvement, structured properties) have no access
+    // to it, so a signed-in user's ID token is accepted instead.
+    const given = req.headers["x-reindex-secret"];
+    const expected = await reindexSecret();
+    let allowed = typeof given === "string" && !!expected && given === expected;
+    if (!allowed) {
+      const authorization = req.headers.authorization;
+      const bearer =
+        typeof authorization === "string" &&
+        authorization.startsWith("Bearer ")
+          ? authorization.slice("Bearer ".length)
+          : "";
+      if (bearer) {
+        try {
+          await admin.auth().verifyIdToken(bearer);
+          allowed = true;
+        } catch {
+          allowed = false;
+        }
+      }
+    }
+    if (!allowed) return res.status(401).json({ error: "not allowed" });
+    const { nodeId, update, deleted } = req.body;
 
     const nodeDoc = await db.collection("nodes").doc(nodeId).get();
 
