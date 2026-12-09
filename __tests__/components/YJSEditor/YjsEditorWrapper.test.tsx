@@ -1,333 +1,289 @@
 /**
  * @jest-environment jsdom
  */
-import React from 'react';
-import { render, screen, act, waitFor } from '@testing-library/react';
-import '@testing-library/jest-dom';
+import React from "react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import "@testing-library/jest-dom";
+import * as decoding from "lib0/decoding";
 
-// Mock dependencies before importing the component
-// Mock Quill
-const mockQuillInstance = {
-  focus: jest.fn(),
-  setText: jest.fn(),
-  setSelection: jest.fn(),
-  on: jest.fn(),
-  off: jest.fn(),
-  root: document.createElement('div'),
-};
-
-jest.mock('quill', () => {
-  const Quill = jest.fn(() => mockQuillInstance);
-  (Quill as any).register = jest.fn();
-  return Quill;
-});
-
-jest.mock('quill-cursors', () => ({}));
-
-// Mock Y.js
-const mockYText = {
-  observe: jest.fn(),
-  delete: jest.fn(),
-  insert: jest.fn(),
-  toString: jest.fn(() => 'Sample text'),
-};
-
-const mockYDoc = {
-  getText: jest.fn(() => mockYText),
-};
-
-jest.mock('yjs', () => ({
-  Doc: jest.fn(() => mockYDoc),
-}));
-
-// Mock WebsocketProvider
-const mockProvider = {
-  on: jest.fn((event, callback) => {
-    if (event === 'sync') {
-      // Simulate sync event after a short delay
-      setTimeout(() => callback(true), 50);
+// ---- Quill: a stand-in that records what the wrapper does with it ----
+const quills: any[] = [];
+jest.mock("quill", () => {
+  class FakeQuill {
+    enabled = true;
+    text = "";
+    handlers: Record<string, Function[]> = {};
+    constructor(
+      public host: HTMLElement,
+      public options: any,
+    ) {
+      quills.push(this);
     }
-  }),
-  disconnect: jest.fn(),
-  destroy: jest.fn(),
-  awareness: {
-    setLocalStateField: jest.fn(),
-  },
-};
+    static register = jest.fn();
+    enable(on = true) {
+      this.enabled = on;
+    }
+    disable() {
+      this.enabled = false;
+    }
+    setText(t: string) {
+      this.text = t;
+    }
+    focus = jest.fn();
+    setSelection = jest.fn();
+    on(name: string, fn: Function) {
+      (this.handlers[name] = this.handlers[name] || []).push(fn);
+    }
+    off(name: string, fn?: Function) {
+      this.handlers[name] = fn
+        ? (this.handlers[name] || []).filter((h) => h !== fn)
+        : [];
+    }
+    emit(name: string, ...args: any[]) {
+      (this.handlers[name] || []).forEach((h) => h(...args));
+    }
+  }
+  return { __esModule: true, default: FakeQuill };
+});
+jest.mock("quill-cursors", () => ({ __esModule: true, default: {} }));
+jest.mock("quill/dist/quill.snow.css", () => ({}));
 
-jest.mock('y-websocket', () => ({
-  WebsocketProvider: jest.fn(() => mockProvider),
+const bindings: any[] = [];
+jest.mock("y-quill", () => ({
+  QuillBinding: jest
+    .fn()
+    .mockImplementation((type: any, editor: any, awareness: any) => {
+      const b = { type, editor, awareness, destroy: jest.fn() };
+      bindings.push(b);
+      return b;
+    }),
 }));
 
-// Mock QuillBinding
-const mockBinding = {
-  destroy: jest.fn(),
-};
-
-jest.mock('y-quill', () => ({
-  QuillBinding: jest.fn(() => mockBinding),
-}));
-
-// Mock Material-UI components properly
-jest.mock('@mui/material', () => {
-  const React = require('react');
-  return {
-    Box: React.forwardRef(({ children, sx }, ref) => (
-      <div ref={ref} data-testid="editor-container">{children}</div>
-    )),
-    Typography: ({ children, color, sx }) => (
-      <p data-testid="error-message" data-color={color}>
-        {children}
-      </p>
-    ),
-  };
+// ---- y-websocket: a provider whose events the test fires ----
+const providers: any[] = [];
+jest.mock("y-websocket", () => {
+  class FakeAwareness {
+    states = new Map<number, any>();
+    local: any = {};
+    handlers: Record<string, Function[]> = {};
+    setLocalStateField(k: string, v: any) {
+      this.local[k] = v;
+    }
+    getStates() {
+      return this.states;
+    }
+    on(n: string, f: Function) {
+      (this.handlers[n] = this.handlers[n] || []).push(f);
+    }
+    off(n: string, f: Function) {
+      this.handlers[n] = (this.handlers[n] || []).filter((h) => h !== f);
+    }
+    emit(n: string, ...a: any[]) {
+      (this.handlers[n] || []).forEach((h) => h(...a));
+    }
+    destroy = jest.fn();
+  }
+  class FakeProvider {
+    handlers: Record<string, Function[]> = {};
+    messageHandlers: any[] = [];
+    awareness = new FakeAwareness();
+    shouldConnect = false;
+    sent: Uint8Array[] = [];
+    ws: any = { readyState: 1, send: (m: Uint8Array) => this.sent.push(m) };
+    connect = jest.fn(() => {
+      this.shouldConnect = true;
+    });
+    destroy = jest.fn();
+    constructor(
+      public url: string,
+      public room: string,
+      public doc: any,
+      public opts: any,
+    ) {
+      this.params = { ...(opts.params || {}) };
+      providers.push(this);
+    }
+    params: any;
+    on(n: string, f: Function) {
+      (this.handlers[n] = this.handlers[n] || []).push(f);
+    }
+    emit(n: string, ...a: any[]) {
+      (this.handlers[n] || []).forEach((h) => h(...a));
+    }
+  }
+  return { WebsocketProvider: FakeProvider };
 });
 
-// Mock helpers
-jest.mock(' @components/lib/utils/helpers', () => ({
-  recordLogs: jest.fn(),
-}));
-
-jest.mock(' @components/lib/utils/string.utils', () => ({
-  capitalizeFirstLetter: jest.fn((str) => str.charAt(0).toUpperCase() + str.slice(1)),
-}));
-
-jest.mock(' @components/lib/CONSTANTS', () => ({
-  DISPLAY: { 
-    title: 'Title', 
-    description: 'Description' 
-  },
-  WS_URL: 'wss://test-websocket-url.com',
-}));
-
-// Now import the component after mocking dependencies
-import YjsEditorWrapper from ' @components/components/YJSEditor/YjsEditorWrapper';
-
-describe('YjsEditorWrapper Component', () => {
-  // Default props
-  const defaultProps = {
-    fullname: 'Test User',
-    property: 'title',
-    nodeId: 'node-123',
-    color: '#FF0000',
-    saveChangeHistory: jest.fn(),
-    structured: false,
-    checkDuplicateTitle: jest.fn(() => false),
-    autoFocus: false,
-    cursorPosition: 0,
-    setEditorContent: jest.fn(),
-    fallbackContent: 'Initial fallback',
-  };
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    
-    // Mock ResizeObserver
-    global.ResizeObserver = class ResizeObserver {
-      observe = jest.fn();
-      unobserve = jest.fn();
-      disconnect = jest.fn();
+// ---- Firebase auth: a signed-in user with a token ----
+const getIdToken = jest.fn(async (_force?: boolean) => "token-1");
+let tokenListener: Function | null = null;
+jest.mock("firebase/auth", () => ({
+  getAuth: () => ({ currentUser: { getIdToken } }),
+  onIdTokenChanged: (_auth: any, fn: Function) => {
+    tokenListener = fn;
+    return () => {
+      tokenListener = null;
     };
-    
-    // Mock Element.getBoundingClientRect()
-    Element.prototype.getBoundingClientRect = jest.fn(() => ({
-      width: 500,
-      height: 500,
-      top: 0,
-      left: 0,
-      bottom: 0,
-      right: 0,
-      x: 0,
-      y: 0,
-      toJSON: jest.fn(),
-    }));
-    
-    // Mock document.execCommand
-    document.execCommand = jest.fn();
-    
-    // Reset all mock instances
-    mockQuillInstance.focus.mockReset();
-    mockQuillInstance.setSelection.mockReset();
-    mockQuillInstance.on.mockReset();
-    mockQuillInstance.off.mockReset();
-    mockProvider.on.mockReset();
-    mockProvider.on.mockImplementation((event, callback) => {
-      if (event === 'sync') {
-        setTimeout(() => callback(true), 50);
-      }
-      if (event === 'status') {
-        // Simulate successful websocket connect so QuillBinding is created.
-        setTimeout(() => callback({ status: 'connected' }), 10);
-      }
-      return mockProvider;
-    });
+  },
+}));
+
+jest.mock("@components/lib/CONSTANTS", () => ({
+  DISPLAY: { title: "Title", description: "Description" },
+  WS_URL: "wss://collab.test/ws",
+}));
+
+import YjsEditorWrapper from "@components/components/YJSEditor/YjsEditorWrapper";
+import { userColor } from "@components/lib/collab/protocol";
+
+const props = {
+  fullname: "Ana A",
+  username: "ana",
+  property: "description",
+  nodeId: "n1",
+  structured: false,
+  checkDuplicateTitle: jest.fn(() => false),
+  autoFocus: false,
+  cursorPosition: null,
+  setEditorContent: jest.fn(),
+  fallbackContent: "Stored text",
+};
+
+/** Encodes a server app message as the server sends it, and delivers it. */
+const deliver = (provider: any, payload: object) => {
+  const { encodeAppMessage } = require("../../../yjsServer/lib/protocol");
+  const bytes: Uint8Array = encodeAppMessage(payload);
+  const decoder = decoding.createDecoder(bytes);
+  const type = decoding.readVarUint(decoder);
+  act(() =>
+    provider.messageHandlers[type](null, decoder, provider, true, type),
+  );
+};
+
+const appMessages = (provider: any) =>
+  provider.sent.map((bytes: Uint8Array) => {
+    const d = decoding.createDecoder(bytes);
+    return {
+      type: decoding.readVarUint(d),
+      body: JSON.parse(decoding.readVarString(d)),
+    };
   });
 
-  test('renders the editor container', () => {
-    render(<YjsEditorWrapper {...defaultProps} />);
-    expect(screen.getByTestId('editor-container')).toBeInTheDocument();
+beforeEach(() => {
+  quills.length = 0;
+  bindings.length = 0;
+  providers.length = 0;
+  getIdToken.mockClear();
+  props.setEditorContent.mockClear();
+});
+
+test("connects with the user's token, and only then", async () => {
+  render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  expect(provider.room).toBe("n1-description");
+  expect(provider.opts.connect).toBe(false);
+  expect(provider.params).toMatchObject({
+    nodeId: "n1",
+    property: "description",
   });
-
-  test('initializes Quill editor and Y.js document', async () => {
-    const { rerender } = render(<YjsEditorWrapper {...defaultProps} />);
-    
-    // Wait for initialization to complete and verify mocks were called
-    await waitFor(() => {
-      expect(require('yjs').Doc).toHaveBeenCalled();
-      expect(require('y-websocket').WebsocketProvider).toHaveBeenCalledWith(
-        'wss://test-websocket-url.com',
-        'node-123-title',
-        expect.any(Object),
-        expect.objectContaining({
-          connect: true,
-          params: {
-            type: 'non-structured',
-          },
-        })
-      );
-      expect(require('quill')).toHaveBeenCalled();
-      expect(require('y-quill').QuillBinding).toHaveBeenCalled();
-    });
+  await waitFor(() => expect(provider.connect).toHaveBeenCalled());
+  expect(provider.params.token).toBe("token-1");
+  expect(provider.awareness.local.user).toEqual({
+    name: "Ana A",
+    uname: "ana",
+    color: userColor("ana"),
   });
+});
 
-  test('shows error message when duplicate title is detected', async () => {
-    // Mock implementation that returns true for duplicate check
-    const checkDuplicateTitleMock = jest.fn(() => true);
-    
-    render(
-      <YjsEditorWrapper 
-        {...defaultProps} 
-        checkDuplicateTitle={checkDuplicateTitleMock}
-      />
-    );
-    
-    // Verify Quill is initialized and event listener is attached
-    await waitFor(() => {
-      expect(mockQuillInstance.on).toHaveBeenCalledWith('text-change', expect.any(Function));
-    });
-    
-    // Get text-change callback and simulate text change event
-    const textChangeCallback = mockQuillInstance.on.mock.calls.find(
-      call => call[0] === 'text-change'
-    )[1];
-    
-    // Manually call the callback with simulated event data
-    act(() => {
-      textChangeCallback(
-        { ops: [{ insert: 'New ' }] }, // delta
-        { ops: [{ insert: 'Title' }] }, // oldDelta
-        'user' // source
-      );
-    });
-    
-    // Error message should appear since checkDuplicateTitle returns true
-    expect(screen.getByTestId('error-message')).toBeInTheDocument();
+test("shows the stored text read-only until the room has synced", async () => {
+  render(<YjsEditorWrapper {...props} />);
+  const quill = quills[0];
+  const provider = providers[0];
+  expect(quill.text).toBe("Stored text");
+  expect(quill.enabled).toBe(false);
+  expect(screen.getByTestId("collab-status")).toHaveTextContent("Connecting…");
+  expect(bindings).toHaveLength(0);
+
+  act(() => provider.emit("sync", true));
+  expect(bindings).toHaveLength(1);
+  expect(quill.enabled).toBe(true);
+});
+
+test("a read-only room stays read-only after syncing", async () => {
+  render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  deliver(provider, { type: "hello", readOnly: true });
+  act(() => provider.emit("sync", true));
+  expect(quills[0].enabled).toBe(false);
+  expect(screen.getByTestId("collab-status")).toHaveTextContent("Read-only");
+});
+
+test("asks for a fresh token when the server wants one, and stops when refused", async () => {
+  render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  await waitFor(() => expect(provider.connect).toHaveBeenCalled());
+  getIdToken.mockResolvedValueOnce("token-2");
+  act(() => provider.emit("connection-close", { code: 4401 }));
+  await waitFor(() => expect(provider.params.token).toBe("token-2"));
+  expect(getIdToken).toHaveBeenLastCalledWith(true);
+
+  act(() => provider.emit("connection-close", { code: 4403 }));
+  expect(provider.shouldConnect).toBe(false);
+  expect(screen.getByTestId("collab-status")).toHaveTextContent(
+    "This field can't be edited here.",
+  );
+});
+
+test("a new token from Firebase is used for the next connection", async () => {
+  render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  await act(async () => {
+    tokenListener?.({ getIdToken: async () => "token-3" });
   });
+  await waitFor(() => expect(provider.params.token).toBe("token-3"));
+});
 
-  test('saves change history on selection change (blur)', async () => {
-    render(<YjsEditorWrapper {...defaultProps} />);
-    
-    // Verify Quill is initialized and event listeners are attached
-    await waitFor(() => {
-      expect(mockQuillInstance.on).toHaveBeenCalledWith('selection-change', expect.any(Function));
-      expect(mockQuillInstance.on).toHaveBeenCalledWith('text-change', expect.any(Function));
-    });
-    
-    // Get callbacks
-    const textChangeCallback = mockQuillInstance.on.mock.calls.find(
-      call => call[0] === 'text-change'
-    )[1];
-    
-    const selectionChangeCallback = mockQuillInstance.on.mock.calls.find(
-      call => call[0] === 'selection-change'
-    )[1];
-    
-    // Simulate text change to record a change
-    act(() => {
-      textChangeCallback(
-        { ops: [{ insert: 'New ' }] }, // delta
-        { ops: [{ insert: 'Title' }] }, // oldDelta
-        'user' // source
-      );
-    });
-    
-    // Simulate blur (selection becoming null)
-    act(() => {
-      selectionChangeCallback(null, { index: 0, length: 0 }, 'user');
-    });
-    
-    // Verify saveChangeHistory was called
-    expect(defaultProps.saveChangeHistory).toHaveBeenCalled();
-  });
+test("leaving the field tells the server", () => {
+  render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  act(() => provider.emit("sync", true));
+  quills[0].emit("selection-change", null, { index: 0, length: 0 });
+  expect(appMessages(provider)).toEqual([
+    { type: 100, body: { type: "blur" } },
+  ]);
+});
 
-  test('autofocuses the editor when autoFocus is true', async () => {
-    // Use fake timers to control setTimeout
-    jest.useFakeTimers();
-    
-    render(<YjsEditorWrapper {...defaultProps} autoFocus={true} cursorPosition={5} />);
-    
-    // Verify provider.on('sync') was called
-    expect(mockProvider.on).toHaveBeenCalledWith('sync', expect.any(Function));
-    
-    // Fast-forward timers to trigger the sync callback
-    act(() => {
-      jest.advanceTimersByTime(100);
-    });
-    
-    // Fast-forward more to trigger the focus setTimeout
-    act(() => {
-      jest.advanceTimersByTime(1100);
-    });
-    
-    // Verify focus was called
-    expect(mockQuillInstance.focus).toHaveBeenCalled();
-    expect(mockQuillInstance.setSelection).toHaveBeenCalledWith(5);
-    
-    // Restore real timers
-    jest.useRealTimers();
-  });
+test("says who else is editing, and whether the text is saved", () => {
+  render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  act(() => provider.emit("sync", true));
+  provider.awareness.states.set(7, { user: { name: "Bo B", uname: "bo" } });
+  provider.awareness.states.set(8, { user: { name: "Ana A", uname: "ana" } });
+  act(() => provider.awareness.emit("change"));
+  expect(screen.getByTestId("collab-status")).toHaveTextContent(
+    "Bo B is editing",
+  );
 
-  test('calls onEditorReady callback when editor is initialized', async () => {
-    const onEditorReady = jest.fn();
-    render(<YjsEditorWrapper {...defaultProps} onEditorReady={onEditorReady} />);
-    
-    // Verify callback was called with quill instance
-    await waitFor(() => {
-      expect(onEditorReady).toHaveBeenCalledWith(mockQuillInstance);
-    });
-  });
+  // A local change: saving, until the server says it saved.
+  act(() => provider.doc.getText("quill").insert(0, "x"));
+  expect(screen.getByTestId("collab-status")).toHaveTextContent("Saving…");
+  expect(props.setEditorContent).toHaveBeenLastCalledWith("x");
+  jest.spyOn(Date, "now").mockReturnValue(Date.now() + 5000);
+  deliver(provider, { type: "saved", at: Date.now() });
+  expect(screen.getByTestId("collab-status")).toHaveTextContent("Saved");
+  (Date.now as jest.Mock).mockRestore();
+});
 
-  test('properly cleans up resources on unmount', async () => {
-    jest.useFakeTimers();
-    // Spy on window.removeEventListener
-    const removeEventListenerSpy = jest.spyOn(window, 'removeEventListener');
-    
-    const { unmount } = render(<YjsEditorWrapper {...defaultProps} />);
-    
-    // Wait for initialization to complete
-    await waitFor(() => {
-      expect(mockQuillInstance.on).toHaveBeenCalled();
-    });
+test("everything is let go when the field closes", () => {
+  const { unmount } = render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  act(() => provider.emit("sync", true));
+  unmount();
+  expect(bindings[0].destroy).toHaveBeenCalled();
+  expect(provider.destroy).toHaveBeenCalled();
+  expect(provider.awareness.destroy).toHaveBeenCalled();
+});
 
-    // Run the queued provider "status" callback (connect -> binding).
-    act(() => {
-      jest.advanceTimersByTime(25);
-    });
-
-    // Ensure the websocket "connected" status has been processed and binding created.
-    await waitFor(() => {
-      expect(require('y-quill').QuillBinding).toHaveBeenCalled();
-    });
-    
-    // Unmount the component
-    unmount();
-    
-    // Verify cleanup functions were called
-    expect(removeEventListenerSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function));
-    expect(mockProvider.disconnect).toHaveBeenCalled();
-    expect(mockProvider.destroy).toHaveBeenCalled();
-    expect(mockBinding.destroy).toHaveBeenCalled();
-
-    jest.useRealTimers();
-  });
+test("a cursor colour is the same for the same person", () => {
+  expect(userColor("ana")).toBe(userColor("ana"));
+  expect(userColor("ana")).toMatch(/^#[0-9a-f]{6}$/);
 });

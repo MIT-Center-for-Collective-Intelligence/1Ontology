@@ -2,3 +2,12 @@ node_modules
 npm-debug.log
 Dockerfile
 .dockerignore
+.gcloudignore
+# Service-account keys for local runs only: never in an image.
+.env
+.env.*
+test
+README.md
+deploy.sh
+# The image builds its own.
+dist

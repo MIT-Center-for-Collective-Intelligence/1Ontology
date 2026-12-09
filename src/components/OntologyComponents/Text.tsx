@@ -1,6 +1,5 @@
 import React, {
   useEffect,
-  useRef,
   useState,
   useCallback,
   useMemo,
@@ -28,13 +27,10 @@ import {
   getFirestore,
   onSnapshot,
 } from "firebase/firestore";
-import * as Y from "yjs";
 import { useTheme } from "@emotion/react";
 import { INode } from "@components/types/INode";
 import { NODES } from "@components/lib/firestoreClient/collections";
 import {
-  randomProminentColor,
-  saveNewChangeLog,
   updateInheritance,
   updatePropertyOf,
 } from "@components/lib/utils/helpers";
@@ -45,21 +41,16 @@ import {
   lowercaseFirstLetter,
 } from "@components/lib/utils/string.utils";
 import ManageNodeButtons from "./ManageNodeButtons";
-import { DISPLAY, WS_URL } from "@components/lib/CONSTANTS";
+import { DISPLAY } from "@components/lib/CONSTANTS";
 import { useAuth } from "../context/AuthContext";
-import YjsEditor from "../YJSEditor/YjsEditor";
-import SimpleEditor from "../YJSEditor/SimpleEditor";
 import SelectInheritance from "../SelectInheritance/SelectInheritance";
-import { WebsocketProvider } from "y-websocket";
 import MarkdownRender from "../Markdown/MarkdownRender";
 import PropertyContributors from "../StructuredProperty/PropertyContributors";
 import EditIcon from "@mui/icons-material/Edit";
 import EditOffIcon from "@mui/icons-material/EditOff";
 import MarkdownEditor from "../Markdown/MarkdownEditor";
 import EditProperty from "../AddPropertyForm/EditProperty";
-import { Post } from "@components/lib/utils/Post";
 import InheritanceDetailsPanel from "../StructuredProperty/InheritanceDetailsPanel";
-import { updateNodeInTree } from "@components/lib/utils/instantTreeUpdate";
 import PartInheritanceModeButton, {
   InheritanceMode,
 } from "../Common/PartInheritanceModeButton";
@@ -142,13 +133,8 @@ const Text = ({
   const [error, setError] = useState("");
   const [isEditing, setIsEditing] = useState(false); // State to check if user is editing
   const [{ user }] = useAuth();
-  const focusAfterSaveRef = useRef(false); // Ref to track whether to refocus
-  const [reference, setReference] = useState<string | null>(null);
-  const [autoFocus, setAutoFocus] = useState(false);
-  const [cursorPosition, setCursorPosition] = useState<number | null>(null);
-  const [switchToWebsocket, setSwitchToWebSocket] = useState(true);
-  const [pendingInheritanceMessage, setPendingInheritanceMessage] =
-    useState<any>(null); // State to hold inheritance message that needs to be sent
+  const [autoFocus] = useState(false);
+  const [cursorPosition] = useState<number | null>(null);
   // const [isPreviewMode, setIsPreviewMode] = useState(false);
 
   const currentImprovementChange = useMemo(() => {
@@ -200,133 +186,6 @@ const Text = ({
   //     focusAfterSaveRef.current = false; // Reset
   //   }
   // }, [currentVisibleNode.inheritance[property]?.ref]);
-  useEffect(() => {
-    setReference(currentVisibleNode.inheritance[property]?.ref || null);
-    // setAutoFocus(false);
-  }, [currentVisibleNode]);
-
-  // Handler for inheritance changes from SelectInheritance
-  const handleInheritanceChange = useCallback(
-    (inheritanceProperty: string, newInheritanceRef: string) => {
-      // Only process if it's for this property
-      if (inheritanceProperty === property) {
-        const inheritanceMessage = {
-          type: "inheritance-restored",
-          nodeId: currentVisibleNode.id,
-          property: inheritanceProperty,
-          newInheritanceRef: newInheritanceRef,
-          timestamp: Date.now(),
-        };
-
-        // Return the message for SelectInheritance
-        return inheritanceMessage;
-      }
-      return null;
-    },
-    [currentVisibleNode.id, property],
-  );
-
-  // Function to trigger inheritance message sending
-  const triggerInheritanceSend = useCallback(
-    (inheritanceProperty: string, newInheritanceRef: string) => {
-      const message = handleInheritanceChange(
-        inheritanceProperty,
-        newInheritanceRef,
-      );
-      if (message) {
-        setPendingInheritanceMessage(message);
-
-        // Clear the message after a short delay
-        setTimeout(() => {
-          setPendingInheritanceMessage(null);
-        }, 2000);
-      }
-    },
-    [handleInheritanceChange],
-  );
-
-  const saveChangeHistory = useCallback(
-    async (previousValue: string, newValue: string, nodeId: string) => {
-      if (!user?.uname || previousValue.trim() === newValue.trim()) return;
-      saveNewChangeLog(db, {
-        nodeId,
-        modifiedBy: user.uname,
-        modifiedProperty: property,
-        previousValue: previousValue,
-        newValue,
-        modifiedAt: new Date(),
-        changeType: "change text",
-        fullNode: currentVisibleNode,
-        ...(appName ? { appName } : {}),
-      });
-      if (property === "title" || property === "description") {
-        await Post("/triggerChroma", {
-          nodeId: nodeId,
-          update: true,
-        });
-      }
-
-      // Queue tree update after text change (especially important for title changes)
-      if (property === "title" && nodeId) {
-        // Instant update: Update node title in tree immediately
-        if (onInstantTreeUpdate) {
-          onInstantTreeUpdate((tree) =>
-            updateNodeInTree(tree, nodeId, { name: newValue }),
-          );
-        }
-      }
-    },
-    [db, property, user, appName, onInstantTreeUpdate, currentVisibleNode],
-  );
-
-  const onSaveTextChange = useCallback(
-    async (copyValue: string) => {
-      if (!user?.uname) return;
-
-      // Mark that we want to keep focus after inheritance breaks
-      focusAfterSaveRef.current = true;
-
-      if (reference) {
-        setSwitchToWebSocket(false);
-        await Post("/nodes/update-property", {
-          nodeId: currentVisibleNode?.id,
-          property,
-          value: copyValue,
-          structured,
-          reference,
-          fullNode: currentVisibleNode,
-          ...(appName ? { appName } : {}),
-        });
-        setAutoFocus(true);
-        const ydoc = new Y.Doc();
-        const websocketProvider = new WebsocketProvider(
-          WS_URL,
-          `${currentVisibleNode?.id}-${property}`,
-          ydoc,
-          {
-            connect: true,
-            params: { type: structured ? "structured" : "" },
-          },
-        );
-
-        setTimeout(() => {
-          setSwitchToWebSocket(true);
-        }, 900);
-        setTimeout(() => {
-          websocketProvider.disconnect();
-          websocketProvider.destroy();
-        }, 5000);
-      }
-    },
-    [
-      user?.uname,
-      currentVisibleNode?.id,
-      reference,
-      property,
-      db,
-      relatedNodes,
-    ],
-  );
 
   useEffect(() => {
     if (!isEditing) {
@@ -740,7 +599,6 @@ const Text = ({
                   property={property}
                   nodes={relatedNodes}
                   enableEdit={enableEdit}
-                  onInheritanceChange={triggerInheritanceSend}
                 />
               )}
           </Box>
@@ -815,28 +673,22 @@ const Text = ({
                 text: editorContent,
                 property: property,
                 structured: structured,
-                onSave: onSaveTextChange,
               }}
               mode={{
                 isPreview: !enableEdit,
-                useWebsocket: switchToWebsocket,
-                reference: reference,
               }}
               editor={{
                 autoFocus: autoFocus,
                 cursorPosition: cursorPosition,
-                onCursorChange: setCursorPosition,
                 checkDuplicateTitle: checkDuplicateTitle,
-                saveChangeHistory: saveChangeHistory,
               }}
               collaborationData={{
                 fullName: `${user?.fName} ${user?.lName}`,
+                username: user?.uname || "",
                 nodeId: currentVisibleNode?.id,
-                randomProminentColor: randomProminentColor(),
               }}
               setEditorContent={setEditorContent}
               placeholder={placeholder}
-              pendingInheritanceMessage={pendingInheritanceMessage}
             />
           )}
         </>

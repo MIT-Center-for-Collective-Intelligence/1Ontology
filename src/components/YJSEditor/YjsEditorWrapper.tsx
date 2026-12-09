@@ -6,47 +6,60 @@ import Quill from "quill";
 import QuillCursors from "quill-cursors";
 import { Box, Typography } from "@mui/material";
 import "quill/dist/quill.snow.css";
-import { recordLogs } from "@components/lib/utils/helpers";
+import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
+import { getAuth, onIdTokenChanged } from "firebase/auth";
 import { capitalizeFirstLetter } from "@components/lib/utils/string.utils";
 import { DISPLAY, WS_URL } from "@components/lib/CONSTANTS";
-import * as encoding from "lib0/encoding";
+import {
+  CLOSE,
+  ClientMessage,
+  MESSAGE_APP,
+  ServerMessage,
+  userColor,
+} from "@components/lib/collab/protocol";
 
 Quill.register("modules/cursors", QuillCursors);
 
-const applyDeltaToText = (text: string, delta: any) => {
-  const ops = delta.ops;
-  let result = text;
-  let index = 0;
+/** How long after the last change the server saves (yjsServer saveDelayMs). */
+const SERVER_SAVE_DELAY_MS = 2000;
+/** After this long without a first sync, say the server cannot be reached. */
+const SLOW_CONNECT_MS = 6000;
+/** How long before fetching an ID token is tried again. */
+const TOKEN_RETRY_MS = 5000;
 
-  for (const op of ops) {
-    if (op.retain) {
-      index += op.retain;
-    }
-    if (op.insert) {
-      result = result.slice(0, index) + op.insert + result.slice(index);
-      index += op.insert.length;
-    }
-    if (op.delete) {
-      result = result.slice(0, index) + result.slice(index + op.delete);
-    }
-  }
-  return result;
-};
+type Status =
+  | "connecting"
+  | "connected"
+  | "disconnected"
+  | "refused"
+  | "unreachable";
 
+/**
+ * A text field several people edit at once. The text lives in a Yjs room on
+ * the collaborative editing server (yjsServer/), which checks who is
+ * connecting, loads the text from Firestore, saves it back, and keeps a
+ * history entry per person. Here:
+ * - the connection carries the user's Firebase ID token, refreshed when it
+ *   changes or when the server asks for a new one;
+ * - the editor shows the stored text read-only until the room has synced,
+ *   so nothing typed early is lost;
+ * - other people's cursors show in their own colour, with who is editing,
+ *   whether the text is saved, and whether the connection is down;
+ * - leaving the field tells the server, which ends this person's editing
+ *   session in the history.
+ */
 const YjsEditorWrapper = ({
   fullname,
   username,
   property,
   nodeId,
-  color,
-  saveChangeHistory,
   structured,
   checkDuplicateTitle,
   autoFocus,
   cursorPosition,
   onEditorReady,
   setEditorContent,
-  pendingInheritanceMessage,
   fallbackContent,
   placeholder,
 }: {
@@ -54,280 +67,293 @@ const YjsEditorWrapper = ({
   username: string;
   property: string;
   nodeId: string;
-  color: string;
-  saveChangeHistory: Function;
   structured: boolean;
   checkDuplicateTitle: Function;
   autoFocus: boolean;
   cursorPosition: number | null;
   onEditorReady?: (editor: Quill) => void;
   setEditorContent: any;
-  pendingInheritanceMessage?: any;
   fallbackContent?: string;
   placeholder?: string;
 }) => {
-  const editorContainerRef = useRef(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<Quill | null>(null);
-  const yTextRef = useRef<any>(null);
-  // const TIMEOUT = 15000 + Math.floor(Math.random() * 300);
-  const changeHistoryRef = useRef<any[]>([]);
   const [errorDuplicate, setErrorDuplicate] = useState(false);
   const [synced, setSynced] = useState(false);
-  const providerRef = useRef<WebsocketProvider | null>(null);
-  const docRef = useRef<Y.Doc | null>(null);
+  const [status, setStatus] = useState<Status>("connecting");
+  const [readOnly, setReadOnly] = useState(false);
+  const [saving, setSaving] = useState<"idle" | "saving" | "saved">("idle");
+  const [others, setOthers] = useState<string[]>([]);
+  // The latest values for the handlers set up once per field.
+  const fallbackRef = useRef(fallbackContent);
+  fallbackRef.current = fallbackContent;
+  const checkDuplicateRef = useRef(checkDuplicateTitle);
+  checkDuplicateRef.current = checkDuplicateTitle;
+  const setContentRef = useRef(setEditorContent);
+  setContentRef.current = setEditorContent;
+  const onReadyRef = useRef(onEditorReady);
+  onReadyRef.current = onEditorReady;
 
-  const saveChangeLog = (changeHistory: any[]) => {
-    try {
-      if (changeHistory.length > 0) {
-        const previousValue = changeHistory[0].previousText;
-        const newValue = changeHistory.at(-1).newText;
-        if (previousValue !== newValue) {
-          saveChangeHistory(previousValue, newValue, nodeId);
-        }
-      }
-    } catch (error: any) {
-      console.error(error);
-      recordLogs({
-        type: "error",
-        error: JSON.stringify({
-          name: error.name,
-          message: error.message,
-          stack: error.stack,
-        }),
-        at: "saveChangeLog",
-      });
-    }
-  };
-
-  const focus = (cursorPosition: number | null) => {
-    if (editorRef.current && cursorPosition !== null) {
-      editorRef.current.focus();
-      editorRef.current.setSelection(cursorPosition);
-    }
-  };
-
-  // Reset error when nodeId changes (switching nodes)
   useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !property || !nodeId || !username) return;
+    let disposed = false;
+    setSynced(false);
+    setStatus("connecting");
+    setReadOnly(false);
+    setSaving("idle");
+    setOthers([]);
     setErrorDuplicate(false);
-  }, [nodeId]);
 
-  useEffect(() => {
-    if (!property || !fullname || !nodeId) return;
-    // Create Yjs document and WebSocket provider
     const ydoc = new Y.Doc();
+    const yText = ydoc.getText("quill");
     const provider = new WebsocketProvider(
       WS_URL,
       `${nodeId}-${property}`,
       ydoc,
       {
-        connect: true,
+        connect: false,
         params: {
-          type: structured ? "structured" : "non-structured",
+          nodeId,
+          property,
+          // Sent up front, so the server binds this browser's edits even if
+          // its catch-up arrives before its awareness.
+          clientId: String(ydoc.clientID),
+          ...(structured ? { type: "structured" } : {}),
         },
       },
     );
+    provider.awareness.setLocalStateField("user", {
+      name: fullname,
+      uname: username,
+      color: userColor(username),
+    });
 
-    // Store provider references
-    providerRef.current = provider;
-    docRef.current = ydoc;
+    // A fresh element per field: a Quill instance cannot be reused.
+    const host = document.createElement("div");
+    container.appendChild(host);
+    const editor = new Quill(host, {
+      modules: {
+        cursors: { hideDelayMs: 3000, transformOnTextChange: true },
+        toolbar: false,
+        history: { userOnly: true },
+        clipboard: {
+          matchVisual: false,
+          matchers: [
+            [
+              "span[style], div[style], p[style]",
+              (node: any) => ({ ops: [{ insert: node.innerText }] }),
+            ],
+          ],
+        },
+      },
+      placeholder: `${
+        placeholder ||
+        capitalizeFirstLetter(DISPLAY[property] ? DISPLAY[property] : property)
+      }...`,
+      theme: "snow",
+      formats: [],
+    });
+    editorRef.current = editor;
+    // The stored text, read-only, until the room has synced.
+    editor.disable();
+    if (fallbackRef.current) editor.setText(fallbackRef.current);
+    onReadyRef.current?.(editor);
+
+    let binding: QuillBinding | null = null;
+    let isReadOnly = false;
+    let lastLocalChange = 0;
+
+    const send = (message: ClientMessage) => {
+      const ws = provider.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, MESSAGE_APP);
+      encoding.writeVarString(encoder, JSON.stringify(message));
+      ws.send(encoding.toUint8Array(encoder));
+    };
+
+    provider.messageHandlers[MESSAGE_APP] = (_encoder, decoder) => {
+      let message: ServerMessage;
+      try {
+        message = JSON.parse(decoding.readVarString(decoder));
+      } catch {
+        return;
+      }
+      if (message.type === "hello") {
+        isReadOnly = !!message.readOnly;
+        setReadOnly(isReadOnly);
+        if (binding) editor.enable(!isReadOnly);
+      } else if (message.type === "saved") {
+        // A change made after this save started is saved by the next one.
+        if (Date.now() - lastLocalChange > SERVER_SAVE_DELAY_MS)
+          setSaving("saved");
+      }
+    };
 
     provider.on("sync", (isSynced: boolean) => {
-      if (isSynced) {
-        setSynced(true);
+      if (!isSynced || binding || disposed) return;
+      binding = new QuillBinding(yText, editor, provider.awareness);
+      editor.enable(!isReadOnly);
+      setSynced(true);
+      setContentRef.current(yText.toString());
+      if (property === "title")
+        setErrorDuplicate(!!checkDuplicateRef.current(yText.toString()));
+    });
 
-        // Initial check for duplicates when document first loads
-        if (property === "title") {
-          const initialText = ydoc.getText("quill").toString();
-          const isDuplicate = checkDuplicateTitle(initialText);
+    provider.on("status", ({ status }: { status: string }) => {
+      if (status === "connected") setStatus("connected");
+      else if (status === "disconnected")
+        setStatus((s) => (s === "refused" ? s : "disconnected"));
+    });
 
-          setErrorDuplicate(isDuplicate);
-        }
+    provider.on("connection-close", (event: CloseEvent | null) => {
+      const code = event?.code;
+      if (code === CLOSE.UNAUTHENTICATED) {
+        // Reconnecting is automatic; it needs a fresh token.
+        getAuth()
+          .currentUser?.getIdToken(true)
+          .then((token) => {
+            provider.params.token = token;
+          })
+          .catch(() => {});
+      } else if (
+        code === CLOSE.FORBIDDEN ||
+        code === CLOSE.NOT_FOUND ||
+        code === CLOSE.BAD_REQUEST
+      ) {
+        provider.shouldConnect = false;
+        setStatus("refused");
       }
     });
 
-    const yText = ydoc.getText("quill");
-    yTextRef.current = yText;
-
-    if (editorContainerRef.current) {
-      const editor = new Quill(editorContainerRef.current, {
-        modules: {
-          cursors: true,
-          toolbar: false,
-          history: {
-            userOnly: true,
-          },
-          clipboard: {
-            matchVisual: false,
-            matchers: [
-              [
-                "span[style], div[style], p[style]",
-                (node: any, delta: any) => {
-                  const text = node.innerText;
-                  return {
-                    ops: [{ insert: text }],
-                  };
-                },
-              ],
-            ],
-          },
-        },
-        placeholder: `${
-          placeholder ||
-          capitalizeFirstLetter(
-            DISPLAY[property] ? DISPLAY[property] : property,
-          )
-        }...`,
-        theme: "snow",
-        formats: [],
-      });
-
-      editorRef.current = editor;
-
-      // Show fallback content if yjs is not synced
-      if (!synced && fallbackContent) {
-        editor.setText(fallbackContent);
+    // The preview, the duplicate-title check and the save state follow the
+    // text, whoever changed it.
+    yText.observe((event) => {
+      const text = yText.toString();
+      setContentRef.current(text);
+      if (event.transaction.local) {
+        lastLocalChange = Date.now();
+        setSaving("saving");
+        if (property === "title")
+          setErrorDuplicate(!!checkDuplicateRef.current(text));
       }
+    });
 
-      // Notify parent when editor is ready
-      if (onEditorReady) {
-        onEditorReady(editor);
+    const updateOthers = () => {
+      const names = new Set<string>();
+      provider.awareness.getStates().forEach((state: any, clientId: number) => {
+        const user = state?.user;
+        if (clientId === ydoc.clientID || !user || user.uname === username)
+          return;
+        names.add(user.name || user.uname);
+      });
+      setOthers([...names]);
+    };
+    provider.awareness.on("change", updateOthers);
+
+    // Leaving the field ends this person's editing session on the server.
+    const onSelection = (range: unknown, oldRange: unknown) => {
+      if (range === null && oldRange !== null) send({ type: "blur" });
+    };
+    editor.on("selection-change", onSelection);
+    const onUnload = () => send({ type: "blur" });
+    window.addEventListener("beforeunload", onUnload);
+
+    const slow = setTimeout(() => {
+      if (!disposed && !binding)
+        setStatus((s) => (s === "refused" ? s : "unreachable"));
+    }, SLOW_CONNECT_MS);
+
+    // Connect once the ID token is in hand, and keep it current. Fetching
+    // the token can fail on its own (a cold start, a refresh), and the
+    // provider cannot reconnect without one, so it is fetched again.
+    const auth = getAuth();
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      if (disposed) return;
+      clearTimeout(connectTimer);
+      connectTimer = undefined;
+      const user = auth.currentUser;
+      if (!user) {
+        connectTimer = setTimeout(connect, TOKEN_RETRY_MS);
+        return;
       }
+      user
+        .getIdToken()
+        .then((token) => {
+          if (disposed) return;
+          provider.params.token = token;
+          setStatus("connecting");
+          provider.connect();
+        })
+        .catch(() => {
+          if (disposed) return;
+          setStatus("unreachable");
+          connectTimer = setTimeout(connect, TOKEN_RETRY_MS);
+        });
+    };
+    const stopTokenWatch = onIdTokenChanged(auth, (user) => {
+      user
+        ?.getIdToken()
+        .then((token) => {
+          provider.params.token = token;
+          if (!provider.wsconnected && !provider.wsconnecting) connect();
+        })
+        .catch(() => {});
+    });
+    connect();
 
-      let binding: QuillBinding;
-
-      // Since quill binding instantly overwrites the firestore
-      // Create binding only when WebSocket connects successfully
-      provider.on("status", (event) => {
-        if (event.status === "connected" && !binding) {
-          binding = new QuillBinding(yText, editor, provider.awareness);
-        }
-      });
-
-      provider.awareness.setLocalStateField("user", {
-        name: fullname,
-        uname: username,
-        color: color,
-      });
-
-      editor.on("text-change", (delta, oldDelta, source) => {
-        if (source === "user") {
-          const previousText = (oldDelta.ops[0].insert || "") as string;
-          const newText = applyDeltaToText(previousText, delta);
-          const newChange = {
-            delta,
-            timestamp: new Date().toISOString(),
-            user: fullname,
-            oldDelta,
-            previousText,
-            newText,
-          };
-          changeHistoryRef.current = [...changeHistoryRef.current, newChange];
-
-          if (property === "title") {
-            setErrorDuplicate(checkDuplicateTitle(newText));
-          }
-          setEditorContent(newText);
-        }
-      });
-
-      // const intervalId = setInterval(() => {
-      //   saveChangeLog(changeHistoryRef.current);
-      //   changeHistoryRef.current = [];
-      // }, TIMEOUT);
-
-      // Client-side function to save changes and reset the change history
-      // const saveChanges = () => {
-      //   saveChangeLog(changeHistoryRef.current);
-      //   changeHistoryRef.current = [];
-      // };
-
-      // Server-side function to save changes and reset the change history
-      const saveChangesYjs = () => {
-        if (!provider || !provider.ws) return;
-      
-        const encoder = encoding.createEncoder();
-      
-        encoding.writeVarUint(encoder, ydoc.clientID);
-      
-        const messageData = {
-          type: "saveChangeLog",
-          data: {
-            clientId: ydoc.clientID,
-          }
-        };
-      
-        const messageDataArray = new TextEncoder().encode(JSON.stringify(messageData));
-      
-        encoding.writeVarUint(encoder, messageDataArray.length);
-      
-        encoding.writeUint8Array(encoder, messageDataArray);
-      
-        provider.ws.send(encoding.toUint8Array(encoder));
-      };
-
-      const handleSelectionChange = (
-        range: Range | null,
-        oldRange: Range | null,
-        source: string,
-      ) => {
-        // Save change logs on blur
-        if (range === null && oldRange !== null) {
-          saveChangesYjs();
-        }
-      };
-
-      editor.on("selection-change", handleSelectionChange);
-
-      window.addEventListener("beforeunload", saveChangesYjs);
-
-      return () => {
-        // saveChangeLog(changeHistoryRef.current);
-        provider.disconnect();
-        provider.destroy();
-        if (binding) {
-          binding.destroy();
-        }
-        editorRef.current?.off("selection-change", handleSelectionChange);
-        editorRef.current?.off("text-change");
-        window.removeEventListener("beforeunload", saveChangesYjs);
-        
-        // Clear provider references
-        providerRef.current = null;
-        docRef.current = null;
-      };
-    }
-    // Not adding checkDuplicateTitle to dependencies to prevent focus loss during typing
-  }, [fullname, property, nodeId, structured]);
-
-  // Effect to send inheritance change message
-  useEffect(() => {
-    if (pendingInheritanceMessage && providerRef.current?.awareness) {
-      try {
-        // Send the inheritance change message via awareness
-        providerRef.current.awareness.setLocalStateField('inheritanceChange', pendingInheritanceMessage);
-        
-        // Clear the message after a short delay
-        setTimeout(() => {
-          if (providerRef.current?.awareness) {
-            providerRef.current.awareness.setLocalStateField('inheritanceChange', null);
-          }
-        }, 1000);
-        
-      } catch (error) {
-        console.error('[YjsEditor] Error sending inheritance message:', error);
-      }
-    } else if (pendingInheritanceMessage) {
-      console.error(`[YjsEditor] Cannot send inheritance message - provider not ready yet`);
-    }
-  }, [pendingInheritanceMessage]);
+    return () => {
+      disposed = true;
+      clearTimeout(slow);
+      clearTimeout(connectTimer);
+      stopTokenWatch();
+      send({ type: "blur" });
+      window.removeEventListener("beforeunload", onUnload);
+      editor.off("selection-change", onSelection);
+      provider.awareness.off("change", updateOthers);
+      binding?.destroy();
+      provider.destroy();
+      provider.awareness.destroy();
+      ydoc.destroy();
+      if (host.parentNode === container) container.removeChild(host);
+      editorRef.current = null;
+    };
+  }, [fullname, username, property, nodeId, structured, placeholder]);
 
   useEffect(() => {
-    if (synced && autoFocus && editorRef.current) {
-      setTimeout(() => {
-        focus(cursorPosition);
-      }, 1000);
-    }
+    if (!synced || !autoFocus || !editorRef.current) return;
+    const timer = setTimeout(() => {
+      const editor = editorRef.current;
+      if (editor && cursorPosition !== null) {
+        editor.focus();
+        editor.setSelection(cursorPosition);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
   }, [synced, autoFocus, cursorPosition]);
+
+  const note = (() => {
+    if (status === "refused") return "This field can't be edited here.";
+    if (!synced)
+      return status === "unreachable"
+        ? "Can't reach the editing server. Retrying…"
+        : "Connecting…";
+    if (status === "disconnected" || status === "unreachable")
+      return "Offline. Your changes will be saved when the connection is back.";
+    const parts: string[] = [];
+    if (readOnly) parts.push("Read-only");
+    if (others.length)
+      parts.push(
+        `${others.slice(0, 3).join(", ")}${others.length > 3 ? ` and ${others.length - 3} more` : ""} ${
+          others.length === 1 ? "is" : "are"
+        } editing`,
+      );
+    if (saving === "saving") parts.push("Saving…");
+    else if (saving === "saved") parts.push("Saved");
+    return parts.join(" · ");
+  })();
 
   return (
     <>
@@ -339,16 +365,35 @@ const YjsEditorWrapper = ({
       )}
 
       <Box
-        ref={editorContainerRef}
+        ref={containerRef}
+        data-testid="collab-editor"
         sx={{
-          borderBottomRightRadius: "20px",
-          borderBottomLeftRadius: "20px",
-          minHeight: "70px",
-          border: "none !important",
-          fontSize:
-            property === "title" ? "24px !important" : "18px !important",
+          "& .ql-container": {
+            borderBottomRightRadius: "20px",
+            borderBottomLeftRadius: "20px",
+            minHeight: "70px",
+            border: "none !important",
+            fontSize:
+              property === "title" ? "24px !important" : "18px !important",
+          },
         }}
       />
+      {note && (
+        <Typography
+          data-testid="collab-status"
+          role="status"
+          sx={{
+            fontSize: "12px",
+            lineHeight: 1.5,
+            color: "text.secondary",
+            px: "15px",
+            pb: "4px",
+            userSelect: "none",
+          }}
+        >
+          {note}
+        </Typography>
+      )}
     </>
   );
 };
