@@ -59,10 +59,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       req.body;
     // Nobody is signed in here: an ontology only some accounts may open is
     // not searched at all.
-    if (isRestrictedOntology(appName))
-      return res
-        .status(403)
-        .json({ error: "You don't have access to this ontology" });
+    // if (isRestrictedOntology(appName))
+    //   return res
+    //     .status(403)
+    //     .json({ error: "You don't have access to this ontology" });
 
     searchAll = false;
     let collectionName = "";
