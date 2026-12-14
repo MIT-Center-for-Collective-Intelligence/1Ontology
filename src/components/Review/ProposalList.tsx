@@ -1,23 +1,33 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, LinearProgress, Paper, Typography } from "@mui/material";
+import {
+  Box,
+  CircularProgress,
+  LinearProgress,
+  Paper,
+  Typography,
+} from "@mui/material";
 import { Post } from "@components/lib/utils/Post";
 import { SearchBox } from "../SearchBox/SearchBox";
 import { SCROLL_BAR_STYLE } from "@components/lib/CONSTANTS";
+import { rememberProposalIds } from "@components/lib/utils/ontology.helpers";
 import { PROPOSALS_SAVED } from "./ReviewModeContext";
 import { useProposalsChanged } from "./useProposalsChanged";
 
+/** How long a clicked row waits to be opened before it stops showing so. */
+const OPENING_MS = 20_000;
+
 /**
- * The sidebar's list of the nodes with proposals: each family a child's
- * proposal names, and each proposal that is the top of its own review. One
- * click opens that node's review. Drawn like the review's own lists.
+ * The sidebar's list of the agent skills with proposals: each skill's
+ * proposal is a target of its own. One click opens it as a temporary node
+ * in this UI. Drawn like the review's own lists.
  */
 export type ReviewTargetRow = {
   id: string;
   title: string;
+  /** Where the activity is proposed, when it is not in the ontology yet. */
+  parentTitle?: string;
   proposals: number;
   pending: number;
-  /** The agent skills the proposals were generated from. */
-  skills?: string[];
 };
 
 type Props = {
@@ -31,6 +41,17 @@ type Props = {
 const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
   const [rows, setRows] = useState<ReviewTargetRow[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // The row just clicked: marked at once, while its page is still read, so
+  // the click shows. It gives way once the page shows a node, or after a
+  // while if it never does.
+  const [opening, setOpening] = useState<string | null>(null);
+  useEffect(() => setOpening(null), [currentId]);
+  useEffect(() => {
+    if (!opening) return;
+    const timer = setTimeout(() => setOpening(null), OPENING_MS);
+    return () => clearTimeout(timer);
+  }, [opening]);
+  const selectedId = opening ?? currentId;
   // The node page's search box, over the listed titles.
   const [query, setQuery] = useState("");
   // Reads the list again; set by the effect below for the app shown.
@@ -49,6 +70,11 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
           { action: "targets", appName },
         );
         if (!last()) return;
+        // Opening one of these goes straight to its proposal.
+        rememberProposalIds(
+          appName,
+          (res.nodes || []).map((r) => r.id),
+        );
         setRows(res.nodes || []);
         setFailed(false);
       } catch (e) {
@@ -89,10 +115,7 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
     `${n} ${n === 1 ? one : many}`;
   const q = query.trim().toLowerCase();
   const shown = rows?.filter(
-    (r) =>
-      !q ||
-      r.title.toLowerCase().includes(q) ||
-      (r.skills || []).some((s) => s.toLowerCase().includes(q)),
+    (r) => !q || r.title.toLowerCase().includes(q),
   );
   return (
     <Paper
@@ -121,7 +144,7 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
         }}
       >
         <Typography sx={{ fontSize: 14, fontWeight: 600, lineHeight: 1.4 }}>
-          Nodes with proposals
+          Skills with proposals
         </Typography>
       </Box>
       {!!rows?.length && (
@@ -136,7 +159,7 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
           <SearchBox
             setSearch={setQuery}
             search={query}
-            label="Search nodes with proposals..."
+            label="Search skills with proposals..."
             sx={{
               "& .MuiOutlinedInput-root input": { fontSize: 14 },
               "& .MuiSvgIcon-root": { fontSize: 20 },
@@ -159,12 +182,12 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
             ? "The proposals could not be loaded"
             : rows.length === 0
               ? "No proposals"
-              : "No node with proposals matches"}
+              : "No skill with proposals matches"}
         </Typography>
       ) : (
         <Box
           component="ul"
-          aria-label="Nodes with proposals"
+          aria-label="Skills with proposals"
           sx={{
             m: 0,
             p: "8px",
@@ -178,14 +201,19 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
           }}
         >
           {shown.map((r) => {
-            const on = r.id === currentId;
+            const on = r.id === selectedId;
+            const loading = r.id === opening && r.id !== currentId;
             return (
               <Box component="li" key={r.id} sx={{ flexShrink: 0 }}>
                 <Box
                   component="button"
                   type="button"
                   aria-current={on ? "true" : undefined}
-                  onClick={() => onOpen(r.id)}
+                  aria-busy={loading || undefined}
+                  onClick={() => {
+                    if (r.id !== currentId) setOpening(r.id);
+                    onOpen(r.id);
+                  }}
                   sx={{
                     display: "block",
                     width: "100%",
@@ -211,24 +239,47 @@ const ProposalList = ({ appName, currentId, onOpen, dark }: Props) => {
                   <Typography
                     component="span"
                     sx={{
-                      display: "block",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
                       fontSize: 14,
                       fontWeight: on ? 600 : 400,
                       lineHeight: 1.4,
                       overflowWrap: "break-word",
                     }}
                   >
-                    {r.title}
-                    {!!r.skills?.length && (
-                      <Box
-                        component="span"
-                        sx={{ color: c.skill, fontWeight: 400 }}
-                      >
-                        {" · "}
-                        {"(AI skill)"} {r.skills.join(", ")}
-                      </Box>
+                    <Box component="span" sx={{ minWidth: 0 }}>
+                      {r.title}
+                    </Box>
+                    {loading && (
+                      <CircularProgress
+                        size={12}
+                        thickness={5}
+                        aria-label="Opening"
+                        sx={{ flexShrink: 0, color: c.pickedLine }}
+                      />
                     )}
                   </Typography>
+                  {r.parentTitle && (
+                    <Typography
+                      component="span"
+                      sx={{
+                        display: "block",
+                        mt: "2px",
+                        fontSize: 12,
+                        lineHeight: 1.45,
+                        color: c.muted,
+                      }}
+                    >
+                      Placed under{" "}
+                      <Box
+                        component="span"
+                        sx={{ color: c.skill, fontWeight: 500 }}
+                      >
+                        {r.parentTitle}
+                      </Box>
+                    </Typography>
+                  )}
                   <Typography
                     component="span"
                     sx={{

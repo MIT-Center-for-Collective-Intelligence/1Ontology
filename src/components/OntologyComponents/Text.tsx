@@ -485,7 +485,7 @@ const Text = ({
               currentVisibleNode={currentVisibleNode}
               property={property}
             />
-            {currentVisibleNode.inheritance[property]?.ref && (
+            {currentVisibleNode.inheritance?.[property]?.ref && (
               <Typography
                 sx={{
                   fontSize: "14px",
@@ -593,7 +593,7 @@ const Text = ({
               property !== "ONetID" &&
               !currentImprovement &&
               !currentVisibleNode.unclassified &&
-              currentVisibleNode.inheritance[property] && (
+              currentVisibleNode.inheritance?.[property] && (
                 <SelectInheritance
                   currentVisibleNode={currentVisibleNode}
                   property={property}

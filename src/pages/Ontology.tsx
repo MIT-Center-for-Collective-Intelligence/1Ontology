@@ -215,7 +215,6 @@ const Ontology = ({
   // Reported up to the parent component, which owns the <title> tag.
   onFocusedTitleChange?: (title: string | null) => void;
 }) => {
-  console.log("appname", appName);
   const db = getFirestore();
   const rtdb = getDatabase();
   const [{ emailVerified, user: authUser, isAuthInitialized }] = useAuth();
@@ -429,7 +428,9 @@ const Ontology = ({
       if (!force && relatedNodes[nodeId]) {
         return relatedNodes[nodeId];
       }
-      const node = await fetchSingleNode(db, nodeId);
+      // The skill's proposal is read by the page as a temporary node too, so
+      // the review's own lookups can name it.
+      const node = await fetchSingleNode(db, nodeId, appName);
       if (node) {
         // On a forced read, overwrite the cache
         setRelatedNodes((prev) =>
@@ -438,7 +439,7 @@ const Ontology = ({
       }
       return node;
     },
-    [db, relatedNodes],
+    [db, relatedNodes, appName],
   );
 
   const loadPathOutline = useCallback(async () => {
@@ -1665,8 +1666,11 @@ const Ontology = ({
       return;
     }
 
-    // Only save currentNode if it belongs to the current app
-    if (currentVisibleNode.appName === appName) {
+    // A skill's proposal is shown in this UI only, never saved as the place
+    // the user opens next.
+    const temporary = (currentVisibleNode as any)._temporary === true;
+    // Only save currentNode if it belongs to the current app.
+    if (currentVisibleNode.appName === appName && !temporary) {
       openedANode(currentVisibleNode?.id, currentVisibleNode?.title);
     }
 
@@ -1675,7 +1679,7 @@ const Ontology = ({
       currentVisibleNode.category ||
       (typeof currentVisibleNode.root === "boolean" &&
         !!currentVisibleNode.root);
-    if (expandedNodes.size === 0 && !isRootNode) {
+    if (expandedNodes.size === 0 && !isRootNode && !temporary) {
       initializeExpanded(eachNodePath[currentVisibleNode?.id]);
     }
     // setOntologyPath(eachOntologyPath[currentVisibleNode?.id]);
@@ -1925,8 +1929,8 @@ const Ontology = ({
 
       if (currentHash === lastHashSetRef.current) return;
 
-      if (visibleNodeId === prevHash.current) return;
-
+      // Go through the node even when the hash strips the review marker of
+      // the same id: the click must leave the review and show the node.
       prevHash.current = visibleNodeId;
       navigateToNode(visibleNodeId);
     };

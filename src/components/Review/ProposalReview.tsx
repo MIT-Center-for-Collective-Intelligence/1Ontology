@@ -46,6 +46,7 @@ import PartsEditor from "./PartsEditor";
 import { SearchBox } from "../SearchBox/SearchBox";
 import ExpandSearchResult from "../OntologyComponents/ExpandSearchResult";
 import PlacePanel, { underOf } from "./PlacePanel";
+import AcceptPanel from "./AcceptPanel";
 import RejectPanel from "./RejectPanel";
 import SaveBar from "./SaveBar";
 import SkillFlowcharts from "./SkillFlowcharts";
@@ -229,6 +230,8 @@ const ProposalReview = ({
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<string | null>(null);
   const [rejectFor, setRejectFor] = useState<string | null>(null);
+  // The proposal whose accept reason box is open.
+  const [acceptFor, setAcceptFor] = useState<string | null>(null);
   // The step on screen: set to the step the work is at when the proposals
   // load, and from there wherever the reviewer goes.
   const [stage, setStage] = useState<number | null>(null);
@@ -360,6 +363,7 @@ const ProposalReview = ({
         action: "list",
         appName: app,
         nodeIds: [...ids, nodeId],
+        proposalIds: [nodeId],
         parentId: nodeId,
       });
       // The skill flowcharts on this node, and those proposing an activity
@@ -553,9 +557,12 @@ const ProposalReview = ({
     patchDoc(p.id, { status: outcome, decision });
     setEditing(null);
     setRejectFor(null);
+    setAcceptFor(null);
   };
-  const undecide = (p: AlgorithmProposal) =>
+  const undecide = (p: AlgorithmProposal) => {
+    setAcceptFor(null);
     patchDoc(p.id, { status: "pending", decision: null });
+  };
 
   // The generalizations a rejected activity should be under (recorded only;
   // the hierarchy is not changed).
@@ -879,48 +886,83 @@ const ProposalReview = ({
       );
     const open = editing === p.nodeId;
     const rejecting = rejectFor === p.nodeId;
+    const accepting = acceptFor === p.nodeId;
     return (
-      <Stack direction="row" alignItems="center" gap={1}>
-        <Button
-          size="small"
-          sx={faceSx()}
-          onClick={() => {
-            setEditing(open ? null : p.nodeId);
-            setRejectFor(null);
-          }}
-        >
-          {open ? "Close" : "Edit"}
-        </Button>
-        {/* Reject opens the reason panel; while it is open the same
-            button is a plain Cancel */}
-        <Button
-          size="small"
-          disableElevation
-          sx={
-            rejecting
-              ? {
-                  ...faceSx(gh.red),
-                  borderColor: gh.red,
-                  "&:hover": { bgcolor: gh.faceHover, borderColor: gh.red },
-                }
-              : filledSx(gh.red, gh.redHover)
-          }
-          onClick={() => {
-            setRejectFor(rejecting ? null : p.nodeId);
-            setEditing(null);
-          }}
-        >
-          {rejecting ? "Cancel" : "Reject"}
-        </Button>
-        <Button
-          size="small"
-          disableElevation
-          sx={filledSx(gh.green, gh.greenHover)}
-          onClick={() => decide(p, "accepted")}
-        >
-          Accept
-        </Button>
-      </Stack>
+      <Box>
+        <Stack direction="row" alignItems="center" gap={1}>
+          <Button
+            size="small"
+            sx={faceSx()}
+            onClick={() => {
+              setEditing(open ? null : p.nodeId);
+              setRejectFor(null);
+              setAcceptFor(null);
+            }}
+          >
+            {open ? "Close" : "Edit"}
+          </Button>
+          {/* Reject opens the reason panel; while it is open the same
+              button is a plain Cancel */}
+          <Button
+            size="small"
+            disableElevation
+            sx={
+              rejecting
+                ? {
+                    ...faceSx(gh.red),
+                    borderColor: gh.red,
+                    "&:hover": {
+                      bgcolor: gh.faceHover,
+                      borderColor: gh.red,
+                    },
+                  }
+                : filledSx(gh.red, gh.redHover)
+            }
+            onClick={() => {
+              setRejectFor(rejecting ? null : p.nodeId);
+              setEditing(null);
+              setAcceptFor(null);
+            }}
+          >
+            {rejecting ? "Cancel" : "Reject"}
+          </Button>
+          {/* Accept opens the reason box; while it is open the same
+              button is a plain Cancel */}
+          <Button
+            size="small"
+            disableElevation
+            sx={
+              accepting
+                ? {
+                    ...faceSx(gh.green),
+                    borderColor: gh.green,
+                    "&:hover": {
+                      bgcolor: gh.faceHover,
+                      borderColor: gh.green,
+                    },
+                  }
+                : filledSx(gh.green, gh.greenHover)
+            }
+            onClick={() => {
+              setAcceptFor(accepting ? null : p.nodeId);
+              setRejectFor(null);
+              setEditing(null);
+            }}
+          >
+            {accepting ? "Cancel" : "Accept"}
+          </Button>
+        </Stack>
+        {accepting && (
+          <Box sx={{ mt: 1.5 }}>
+            <AcceptPanel
+              hint="Accepts this proposal for the node; saving the review writes it to the ontology."
+              onAccept={({ reason }) => decide(p, "accepted", { reason })}
+              onCancel={() => setAcceptFor(null)}
+              dark={dark}
+            />
+          </Box>
+        )}
+      </Box>
     );
   };
 

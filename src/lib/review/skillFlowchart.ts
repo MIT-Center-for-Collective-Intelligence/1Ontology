@@ -31,7 +31,8 @@ export function splitSkillFlowcharts(
   nodeId: string,
 ): { skills: SkillProposal[]; others: ReviewDoc[] } {
   const own = (d: ReviewDoc): d is SkillProposal =>
-    isSkillFlowchart(d) && (d.nodeId === nodeId || d.parentId === nodeId);
+    isSkillFlowchart(d) &&
+    (d.id === nodeId || d.nodeId === nodeId || d.parentId === nodeId);
   return {
     skills: docs
       .filter(own)
@@ -52,15 +53,17 @@ const text = (v: unknown): string =>
       ? String(v)
       : "";
 
-/** What a skill is called on screen: the title of the activity its proposal
- * is for (`nodeTitle`), else the skill's readable title, else its catalog
- * name. */
+/** What a skill is called on screen: "(AI skill) " and the readable title
+ * the generator wrote for it, else its catalog name, else the activity its
+ * proposal is for. */
 export const skillLabel = (p: SkillProposal): string =>
-  text(p.nodeTitle) ||
-  text(p.skillFlowchart.skillTitle) ||
-  text(p.skillFlowchart.skillName) ||
-  text(p.skillFlowchart.skillId) ||
-  p.id;
+  `(AI skill) ${
+    text(p.skillFlowchart.skillTitle) ||
+    text(p.skillFlowchart.skillName) ||
+    text(p.skillFlowchart.skillId) ||
+    text(p.nodeTitle) ||
+    p.id
+  }`;
 
 /** The skill's short name in its catalog, or "" when it has none. */
 export const catalogName = (p: SkillProposal): string =>

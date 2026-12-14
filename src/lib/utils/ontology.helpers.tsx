@@ -10,6 +10,7 @@ import {
 
 import { NODES } from "@components/lib/firestoreClient/collections";
 import { recordLogs } from "@components/lib/utils/helpers";
+import { Post } from "@components/lib/utils/Post";
 import { INode } from "@components/types/INode";
 
 export const AddContext = (nodes: any, nodesObject: any): INode[] => {
@@ -73,6 +74,52 @@ export const chunkArray = <T,>(array: T[], size: number): T[][] => {
   return chunks;
 };
 
+/** How long a failed or refused proposal lookup is remembered. */
+const FAILED_LOOKUP_MS = 30_000;
+/**
+ * Proposal lookups by app and id: those in flight, so the same id is asked
+ * once, and those that found nothing. Any id that is not a node (a deleted
+ * node, a stale link) comes here, and every request costs an ID token, so an
+ * id is asked at most once per page. A found proposal is not kept: its status
+ * changes when it is reviewed.
+ */
+const proposalLookups = new Map<string, Promise<any | null>>();
+
+const lookUpProposal = (appName: string, id: string): Promise<any | null> => {
+  const key = `${appName}\u0000${id}`;
+  const known = proposalLookups.get(key);
+  if (known) return known;
+  const lookup = Post<{ proposals: any[] }>(
+    "/review/proposals",
+    { action: "list", appName, proposalIds: [id] },
+    // Not sent twice: someone who is not a reviewer is refused every time.
+    false,
+  )
+    .then(
+      (res) => res.proposals?.[0] ?? null,
+      () => {
+        setTimeout(() => proposalLookups.delete(key), FAILED_LOOKUP_MS);
+        return null;
+      },
+    )
+    .then((data) => {
+      if (data) proposalLookups.delete(key);
+      return data;
+    });
+  proposalLookups.set(key, lookup);
+  return lookup;
+};
+
+/** Ids known to be proposals, by app: no node has them, so opening one does
+ * not first look for it among the nodes. */
+const knownProposalIds = new Set<string>();
+
+/** Notes ids that are proposals (the review's list of them), so opening one
+ * goes straight to the proposal. */
+export const rememberProposalIds = (appName: string, ids: string[]) => {
+  for (const id of ids) knownProposalIds.add(`${appName}\u0000${id}`);
+};
+
 // Helper function to fetch a single node from Firestore
 // When appName is provided, validates if the node belongs to that app after fetching
 export const fetchSingleNode = async (
@@ -81,16 +128,20 @@ export const fetchSingleNode = async (
   appName?: string,
 ): Promise<INode | null> => {
   try {
-    const nodeSnap = await getDocs(
-      query(
-        collection(db, NODES),
-        where(documentId(), "==", nodeId),
-        where("deleted", "==", false),
-        limit(1),
-      ),
-    );
+    const isProposal =
+      !!appName && knownProposalIds.has(`${appName}\u0000${nodeId}`);
+    const nodeSnap = isProposal
+      ? null
+      : await getDocs(
+          query(
+            collection(db, NODES),
+            where(documentId(), "==", nodeId),
+            where("deleted", "==", false),
+            limit(1),
+          ),
+        );
 
-    if (nodeSnap.docs.length > 0) {
+    if (nodeSnap && nodeSnap.docs.length > 0) {
       const docSnap = nodeSnap.docs[0];
       const node = { id: docSnap.id, ...docSnap.data() } as INode;
 
@@ -101,7 +152,53 @@ export const fetchSingleNode = async (
       return node;
     }
 
-    return null;
+    // A skill is not written as a node: its proposal is read through the
+    // review API, which the reviewers may use (the browser cannot read
+    // `proposals` directly), and the page builds a temporary node in this UI
+    // from it. The node is never saved; a reload shows the ontology alone.
+    if (!appName) return null;
+    const data: any = await lookUpProposal(appName, nodeId);
+    if (!data) return null;
+    const skill = data.skillFlowchart;
+    const proposed = skill?.proposedNode;
+    // A proposal from a skill is titled by the skill's readable title, else
+    // its catalog name; a proposed activity not in the ontology yet by its
+    // proposed title.
+    const skillName = skill?.skillTitle || skill?.skillName;
+    // The parent the page uses to place the temporary node in the outline:
+    // the activity the skill is proposed under, else the activity it maps
+    // to. `pathIds` is left out so the page walks this parent's own ancestors
+    // — the row is then nested under them, not shown as a separate root.
+    const parentId =
+      proposed?.parentId ||
+      (typeof data.parentId === "string" ? data.parentId : null) ||
+      data.nodeId;
+    return {
+      id: nodeId,
+      title: skillName
+        ? `(AI skill) ${skillName}`
+        : String(proposed?.title || data.nodeTitle || nodeId),
+      appName,
+      // The page reads these before it knows the node is temporary, and
+      // leaves it out of the user's saved place: it lives in this UI only.
+      specializations: [],
+      generalizations: [],
+      // The title reads its inherited mode before the node exists.
+      inheritance: {},
+      propertyType: {},
+      resolvedParts: [],
+      _temporary: true,
+      properties: { description: proposed?.description || "" },
+      // The review card draws the skill's flowchart and SKILL.md; the page
+      // renders it for this node without storing a proposal.
+      ...(skill ? { _skillProposal: data } : {}),
+      ...(parentId
+        ? {
+            parentIds: [parentId],
+            primaryParentId: parentId,
+          }
+        : {}),
+    } as unknown as INode;
   } catch (error: any) {
     console.error("Error fetching single node:", error);
     recordLogs({

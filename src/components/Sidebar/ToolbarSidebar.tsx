@@ -10,7 +10,7 @@ import HistoryIcon from "@mui/icons-material/History";
 import NoteAltOutlinedIcon from "@mui/icons-material/NoteAltOutlined";
 import {
   exitReview,
-  openReview,
+  openNode,
   useReviewMode,
 } from "../Review/ReviewModeContext";
 import { canReviewProposals } from "@components/lib/review/access";
@@ -1767,9 +1767,10 @@ const ToolbarSidebar = ({
         return (
           <ProposalList
             appName={appName}
-            currentId={reviewMode ? currentVisibleNode?.id : null}
+            currentId={currentVisibleNode?.id}
             dark={theme.palette.mode === "dark"}
-            onOpen={openReview}
+            // The panel stays open, so the next proposal is one click away.
+            onOpen={openNode}
           />
         );
       case "nodeHistory":

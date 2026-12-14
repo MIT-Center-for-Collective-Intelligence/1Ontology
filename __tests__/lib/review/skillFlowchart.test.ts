@@ -156,42 +156,85 @@ describe("skill flowcharts among the proposals", () => {
 });
 
 describe("review targets", () => {
-  it("lists a null-parent node itself, with every flowchart on it", () => {
+  it("lists each skill's proposal itself, not the activity it maps to", () => {
     expect(
       reviewTargets([
         doc(),
         doc({ id: "skill_app_2", status: "accepted" }),
         doc({ id: "skill_app_3", nodeId: "n2", nodeTitle: "Other Work" }),
-        doc({ nodeId: "c1", parentId: "fam", skillFlowchart: undefined }),
+        // an activity's own flow proposal is not a target of its own
+        doc({
+          id: "alg_app_fam",
+          nodeId: "c1",
+          parentId: "fam",
+          skillFlowchart: undefined,
+        }),
       ]),
     ).toEqual([
-      { id: "n1", proposals: 2, pending: 1, skills: ["Review Code"] },
-      { id: "n2", proposals: 1, pending: 1, skills: ["Other Work"] },
-      { id: "fam", proposals: 1, pending: 1, skills: [] },
+      {
+        id: "skill_app_1",
+        title: "(AI skill) autoreview",
+        parentTitle: "Review Code",
+        proposals: 1,
+        pending: 1,
+      },
+      {
+        id: "skill_app_2",
+        title: "(AI skill) autoreview",
+        parentTitle: "Review Code",
+        proposals: 1,
+        pending: 0,
+      },
+      {
+        id: "skill_app_3",
+        title: "(AI skill) autoreview",
+        parentTitle: "Other Work",
+        proposals: 1,
+        pending: 1,
+      },
     ]);
   });
 
-  it("names a skill by its activity's title, else by its own", () => {
-    const skills = (over: any) => reviewTargets([doc(over)])[0].skills;
-    expect(skills({ nodeTitle: "Conduct digital forensics" })).toEqual([
-      "Conduct digital forensics",
-    ]);
+  it("titles a skill by its readable title, else its catalog name, and places it under its activity", () => {
+    const target = (over: any) => reviewTargets([doc(over)])[0];
+    expect(target({ nodeTitle: "Conduct digital forensics" })).toMatchObject({
+      title: "(AI skill) autoreview",
+      parentTitle: "Conduct digital forensics",
+    });
     expect(
-      skills({
+      target({
         nodeTitle: " ",
         skillFlowchart: { skillName: "autoreview", skillTitle: "Auto Review" },
       }),
-    ).toEqual(["Auto Review"]);
-    expect(skills({ nodeTitle: undefined })).toEqual(["autoreview"]);
+    ).toMatchObject({ title: "(AI skill) Auto Review" });
+    expect(
+      target({
+        nodeTitle: " ",
+        skillFlowchart: { skillTitle: "Auto Review" },
+      }),
+    ).toMatchObject({ title: "(AI skill) Auto Review" });
+    expect(target({ nodeTitle: undefined })).toMatchObject({
+      title: "(AI skill) autoreview",
+    });
+    // the placement, when the proposal carries it, wins over the node title
+    expect(
+      target({
+        skillFlowchart: {
+          proposedNode: { parentTitle: "Evidence", title: "Triage" },
+        },
+      }),
+    ).toMatchObject({ parentTitle: "Evidence" });
   });
 });
 
 describe("the skills the outline lists", () => {
   it("lists a skill under its activity, and a new activity under its parent with its skills", () => {
     const { byNode, newByParent } = groupOutlineSkills([
-      { nodeId: "n1", name: "autoreview", title: null },
-      { nodeId: "n1", name: "autoreview", title: null },
+      { id: "p-autoreview", nodeId: "n1", name: "autoreview", title: null },
+      // the same skill from another proposal: listed once, by the first
+      { id: "p-dup", nodeId: "n1", name: "autoreview", title: null },
       {
+        id: "p-pentest",
         nodeId: "new1",
         name: "pentest-forensics",
         title: null,
@@ -200,6 +243,7 @@ describe("the skills the outline lists", () => {
         isNew: true,
       },
       {
+        id: "p-dfir",
         nodeId: "new1",
         name: "dfir",
         title: "DFIR",
@@ -208,6 +252,7 @@ describe("the skills the outline lists", () => {
         isNew: true,
       },
       {
+        id: "p-triage",
         nodeId: "new0",
         name: "triage",
         title: null,
@@ -216,11 +261,21 @@ describe("the skills the outline lists", () => {
         isNew: true,
       },
       // an existing activity filed under a parent stays under itself
-      { nodeId: "c1", name: "other", title: null, parentId: "p", isNew: false },
+      {
+        id: "p-other",
+        nodeId: "c1",
+        name: "other",
+        title: null,
+        parentId: "p",
+        isNew: false,
+      },
     ]);
     expect([...byNode]).toEqual([
-      ["n1", [{ name: "autoreview", title: null }]],
-      ["c1", [{ name: "other", title: null }]],
+      [
+        "n1",
+        [{ id: "p-autoreview", name: "autoreview", title: null, label: "autoreview" }],
+      ],
+      ["c1", [{ id: "p-other", name: "other", title: null, label: "other" }]],
     ]);
     expect(newByParent.get("evidence")).toEqual([
       {
@@ -228,15 +283,57 @@ describe("the skills the outline lists", () => {
         title: "Conduct digital forensics",
         // titled by the activity, even over a skill's own title
         skills: [
-          { name: "pentest-forensics", title: "Conduct digital forensics" },
-          { name: "dfir", title: "Conduct digital forensics" },
+          {
+            id: "p-pentest",
+            name: "pentest-forensics",
+            title: "Conduct digital forensics",
+            label: "pentest-forensics",
+          },
+          // the row shows the skill's own title when it has one
+          {
+            id: "p-dfir",
+            name: "dfir",
+            title: "Conduct digital forensics",
+            label: "DFIR",
+          },
         ],
       },
       // no title: named by its id, and its skill by its own name
       {
         nodeId: "new0",
         title: "new0",
-        skills: [{ name: "triage", title: null }],
+        skills: [{ id: "p-triage", name: "triage", title: null, label: "triage" }],
+      },
+    ]);
+  });
+
+  it("lists a skill once, under the new activity the LLM picked", () => {
+    const { byNode, newByParent } = groupOutlineSkills([
+      // the skill also maps to this activity, so it was listed there too
+      { id: "p-direct", nodeId: "design", name: "brainstorming", title: null },
+      {
+        id: "p-brainstorm",
+        nodeId: "new3",
+        name: "brainstorming",
+        title: null,
+        parentId: "design",
+        nodeTitle: "Brainstorm a Design",
+        isNew: true,
+      },
+    ]);
+    expect([...byNode]).toEqual([]);
+    expect(newByParent.get("design")).toEqual([
+      {
+        nodeId: "new3",
+        title: "Brainstorm a Design",
+        skills: [
+          {
+            id: "p-brainstorm",
+            name: "brainstorming",
+            title: "Brainstorm a Design",
+            label: "brainstorming",
+          },
+        ],
       },
     ]);
   });

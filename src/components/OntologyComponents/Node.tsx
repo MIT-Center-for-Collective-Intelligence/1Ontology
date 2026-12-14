@@ -79,6 +79,7 @@ import {
   Stack,
   Typography,
   useMediaQuery,
+  useTheme,
   Skeleton,
 } from "@mui/material";
 import { Box } from "@mui/system";
@@ -143,6 +144,11 @@ import {
 } from "@components/lib/utils/instantTreeUpdate";
 import { triggerUpdateDerivedPaths } from "@components/lib/utils/triggerUpdateDerivedPaths";
 import ProposalReview from "../Review/ProposalReview";
+import SkillFlowcharts from "../Review/SkillFlowcharts";
+import {
+  SkillProposal,
+  textList,
+} from "@components/lib/review/skillFlowchart";
 import { useReviewMode } from "../Review/ReviewModeContext";
 
 type INodeProps = {
@@ -534,14 +540,40 @@ const Node = ({
     () => compassONetKey(currentVisibleNode, relatedNodes),
     [currentVisibleNode, relatedNodes],
   );
-  const locked = lockedProp || isONetNode || readOnly;
-  const enableEdit = isONetNode || readOnly ? false : enableEditProp;
+  // A skill's proposal is not a stored node: it is read-only here, so the
+  // page never writes it or its title to the ontology.
+  const temporary = (currentVisibleNode as any)?._temporary === true;
+  const locked = lockedProp || isONetNode || readOnly || temporary;
+  const enableEdit =
+    isONetNode || readOnly || temporary ? false : enableEditProp;
   // const [newTitle, setNewTitle] = useState<string>("");
   // const [description, setDescription] = useState<string>("");
   const isSmallScreen = useMediaQuery("(max-width: 600px)");
+  const muiTheme = useTheme();
   // With a review open the content area shows the proposal review
   // workspace instead of the node's properties. The title header stays.
   const reviewMode = useReviewMode();
+  // A skill's proposal is not stored: the page builds this node in the UI
+  // only, and here it draws the skill's flowchart and SKILL.md.
+  const skillProposal = (currentVisibleNode as any)._skillProposal as
+    | SkillProposal
+    | undefined;
+  // The way out of a skill's page: to the node the skill sits under in the
+  // outline, so the outline stays where it is.
+  const skillParentId: string | undefined = skillProposal
+    ? (currentVisibleNode as any).primaryParentId
+    : undefined;
+  const skillParentTitle =
+    (skillParentId && relatedNodes[skillParentId]?.title) ||
+    (skillProposal?.skillFlowchart?.parent?.id === skillParentId
+      ? skillProposal?.skillFlowchart?.parent?.title
+      : undefined);
+  const skillExit = skillParentId
+    ? {
+        label: skillParentTitle ? `Back to ${skillParentTitle}` : "Close",
+        onExit: () => navigateToNode(skillParentId),
+      }
+    : undefined;
 
   const [cloning, setCloning] = useState<string | null>(null);
 
@@ -1038,7 +1070,7 @@ const Node = ({
       const reference =
         property === "parts"
           ? null
-          : currentVisibleNode.inheritance[property]?.ref || null;
+          : currentVisibleNode.inheritance?.[property]?.ref || null;
       if (reference) {
         let referenceNode: INode | null = relatedNodes[reference] || null;
         if (!referenceNode) {
@@ -2063,6 +2095,25 @@ const Node = ({
               appName={appName}
               user={user}
             />
+          ) : skillProposal && appName ? (
+            <Box sx={{ px: 3, py: 2 }}>
+              <SkillFlowcharts
+                key={skillProposal.id}
+                proposals={[skillProposal]}
+                appName={appName}
+                user={user}
+                dark={muiTheme.palette.mode === "dark"}
+                partOptionsFor={() => []}
+                activityOf={(p) => {
+                  const n = relatedNodes[p.nodeId];
+                  return {
+                    title: n?.title || textList(p.nodeTitle)[0] || p.nodeId,
+                    isNew: !n,
+                  };
+                }}
+                exit={skillExit}
+              />
+            </Box>
           ) : (
             <>
               {currentVisibleNode.oNetTask &&

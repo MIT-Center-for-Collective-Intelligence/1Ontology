@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import fbAuth from "@components/middlewares/fbAuth";
 import { db } from "@components/lib/firestoreServer/admin";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { reviewTargets } from "@components/lib/review/reviewTargets";
 import { PROPOSALS } from "@components/lib/firestoreClient/collections";
 import { canReviewProposals } from "@components/lib/review/access";
@@ -13,7 +13,7 @@ import { canReviewProposals } from "@components/lib/review/access";
  * Nothing in this endpoint touches the nodes collection: accepting a proposal
  * records the decision only.
  *
- * Actions: targets (the nodes a review opens on, for the sidebar's list),
+ * Actions: targets (the skills a review opens on, for the sidebar's list),
  * skills (the skills proposals came from, for the outline), list, decide, undecide, place (where a rejected activity
  * goes; recorded on the decision, the hierarchy is not changed), save (a
  * step's decisions and places, written together), propose (write a parent's
@@ -68,22 +68,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         .where("kind", "==", "algorithm")
         .select("nodeId", "nodeTitle", "parentId", "status", "skillFlowchart")
         .get();
-      const targets = reviewTargets(snap.docs.map((d) => d.data() as any));
-      const titles = new Map<string, string>();
-      for (let i = 0; i < targets.length; i += 100) {
-        const refs = targets
-          .slice(i, i + 100)
-          .map((t) => db.collection("nodes").doc(t.id));
-        const docs = await db.getAll(...refs);
-        docs.forEach((d) => {
-          if (d.exists && !d.data()?.deleted)
-            titles.set(d.id, d.data()?.title || "");
-        });
-      }
-      const nodes = targets
-        .filter((t) => titles.has(t.id))
-        .map((t) => ({ ...t, title: titles.get(t.id) || "" }))
-        .sort((a, b) => a.title.localeCompare(b.title));
+      // Each row is an AI skill's proposal; its title comes from the skill's
+      // catalog name, so it does not depend on the node being in the ontology.
+      const nodes = reviewTargets(
+        snap.docs.map((d) => ({ id: d.id, ...d.data() }) as any),
+      ).sort((a, b) => a.title.localeCompare(b.title));
       return res.status(200).json({ nodes });
     }
 
@@ -99,6 +88,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         .select("nodeId", "nodeTitle", "parentId", "status", "skillFlowchart")
         .get();
       const skills: {
+        id: string;
         nodeId: string;
         name: string;
         title: string | null;
@@ -112,6 +102,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         const skill = x.skillFlowchart;
         if (!x.nodeId || !skill?.skillName || x.status === "rejected") return;
         skills.push({
+          id: d.id,
           nodeId: x.nodeId,
           name: String(skill.skillName),
           title: skill.skillTitle ? String(skill.skillTitle) : null,
@@ -139,6 +130,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     if (action === "list") {
       const nodeIds: string[] = Array.isArray(data.nodeIds) ? data.nodeIds : [];
+      const proposalIds: string[] = Array.isArray(data.proposalIds)
+        ? data.proposalIds
+        : [];
       const docs = new Map<string, any>();
       // Firestore "in" takes at most 30 ids per query.
       for (let i = 0; i < nodeIds.length; i += 30) {
@@ -146,6 +140,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
           .collection(PROPOSALS)
           .where("appName", "==", appName)
           .where("nodeId", "in", nodeIds.slice(i, i + 30))
+          .get();
+        snap.forEach((d) => docs.set(d.id, { id: d.id, ...d.data() }));
+      }
+      // A review target that is a skill's proposal is opened by its own id.
+      for (let i = 0; i < proposalIds.length; i += 30) {
+        const snap = await db
+          .collection(PROPOSALS)
+          .where("appName", "==", appName)
+          .where(FieldPath.documentId(), "in", proposalIds.slice(i, i + 30))
           .get();
         snap.forEach((d) => docs.set(d.id, { id: d.id, ...d.data() }));
       }

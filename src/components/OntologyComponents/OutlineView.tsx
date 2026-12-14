@@ -26,14 +26,8 @@ import { FillFlexParent } from "./fill-flex-parent";
 import { findNode, removeNode } from "./treeUtils";
 import { userHasOntologyEditAccess } from "@components/lib/utils/helpers";
 import CopyTitleButton from "./CopyTitleButton";
-import { openReview, useReviewMode } from "../Review/ReviewModeContext";
-import {
-  OutlineNewActivity,
-  OutlineSkill,
-  OutlineSkillEntry,
-  groupOutlineSkills,
-} from "@components/lib/review/outlineSkills";
-import { canReviewProposals } from "@components/lib/review/access";
+import { openNode, useReviewMode } from "../Review/ReviewModeContext";
+import { OpenSkill, placeOpenSkill } from "@components/lib/outline/openSkill";
 
 const COPY_BUTTON_CLASS = "outline-copy-button";
 
@@ -68,19 +62,58 @@ interface PaginatedTreeData extends TreeData {
   loadDirection?: "top" | "bottom";
   /** A row for a skill whose proposal belongs to this row's parent node;
    * added at render time, not part of the stored tree. Its nodeId is the
-   * node it belongs to. */
+   * skill's proposal id, whose temporary node it opens. */
   skillRow?: boolean;
-  /** A row for an activity a skill proposes that is not in the ontology
-   * yet, under the node it is proposed for, with its skills under it; added
-   * at render time. Its nodeId is that parent node, where it is reviewed. */
-  newActivityRow?: boolean;
 }
 
-const SKILL_ROW_SUFFIX = "::skill:";
-const NEW_ACTIVITY_ROW_SUFFIX = "::new:";
 /** A row added at render time for a proposal, not a node of the tree. */
-const isProposalRow = (d: PaginatedTreeData) =>
-  !!(d.skillRow || d.newActivityRow);
+const isProposalRow = (d: PaginatedTreeData) => !!d.skillRow;
+
+
+/** The same skill can reach the outline through more than one proposal or
+ * parent row, and as a node left in the ontology: keep one row, the
+ * temporary one the proposal opens, and never two. */
+const dedupeSkillRows = (
+  nodes: PaginatedTreeData[],
+  openedId?: string,
+): PaginatedTreeData[] => {
+  const bySkill = new Map<string, PaginatedTreeData>();
+  const removed = new Set<PaginatedTreeData>();
+  const isSkill = (row: PaginatedTreeData) =>
+    !!row.skillRow || !!row.name?.startsWith("(AI skill)");
+  const visit = (rows: PaginatedTreeData[]) => {
+    for (const row of rows) {
+      if (isSkill(row)) {
+        const key = row.name
+          .replace(/^\(AI skill\)\s*/, "")
+          .replace(/[\s​-‍﻿]+/g, "")
+          .toLowerCase();
+        const prev = bySkill.get(key);
+        if (!prev) bySkill.set(key, row);
+        else {
+          const keepRow =
+            (!!row.skillRow && !prev.skillRow) ||
+            (row.nodeId === openedId && prev.nodeId !== openedId);
+          if (keepRow) {
+            removed.add(prev);
+            bySkill.set(key, row);
+          } else removed.add(row);
+        }
+      }
+      if (row.children) visit(row.children as PaginatedTreeData[]);
+    }
+  };
+  visit(nodes);
+  const prune = (rows: PaginatedTreeData[]): PaginatedTreeData[] =>
+    rows
+      .map((row) => {
+        if (row.children)
+          row.children = prune(row.children as PaginatedTreeData[]);
+        return row;
+      })
+      .filter((row) => !removed.has(row));
+  return prune(nodes);
+};
 
 function OutlineView({
   treeViewData,
@@ -134,39 +167,6 @@ function OutlineView({
   const reviewMode = useReviewMode();
   const [treeData, setTreeData] = useState<PaginatedTreeData[]>([]);
   const [editEnabled, setEditEnabled] = useState(false);
-  // The skills proposals were generated from, by the activity they belong to,
-  // and the activities skills propose that are not in the ontology yet, by
-  // the node they are proposed under.
-  const [skillsByNode, setSkillsByNode] = useState<
-    Map<string, OutlineSkill[]>
-  >(new Map());
-  const [newByParent, setNewByParent] = useState<
-    Map<string, OutlineNewActivity[]>
-  >(new Map());
-  // Only the proposal reviewers see them.
-  const reviewer = canReviewProposals(user?.uname);
-  useEffect(() => {
-    if (!reviewer || !appName) {
-      setSkillsByNode(new Map());
-      setNewByParent(new Map());
-      return;
-    }
-    let cancelled = false;
-    Post<{ skills?: OutlineSkillEntry[] }>("/review/proposals", {
-      action: "skills",
-      appName,
-    })
-      .then((res) => {
-        if (cancelled) return;
-        const grouped = groupOutlineSkills(res.skills || []);
-        setSkillsByNode(grouped.byNode);
-        setNewByParent(grouped.newByParent);
-      })
-      .catch((e) => console.error("outline skills", e));
-    return () => {
-      cancelled = true;
-    };
-  }, [reviewer, appName]);
   const [firstLoad, setFirstLoad] = useState(true);
   const [loadingStates, setLoadingStates] = useState<Set<string>>(new Set());
   const loadingStatesRef = useRef(loadingStates);
@@ -190,8 +190,8 @@ function OutlineView({
         : "rgba(0,0,0,0.04)",
       "--tree-primary-text": theme.palette.text.primary,
       "--tree-secondary-text": theme.palette.text.secondary,
-      // Skill rows: violet, apart from nodes and the orange O*Net rows.
-      "--tree-skill-text": isDarkMode ? "#b69cff" : "#7c3aed",
+      // Skill rows: light lavender, apart from nodes and the orange O*Net rows.
+      "--tree-skill-text": isDarkMode ? "#c4b5fd" : "#7c3aed",
       // Activities proposed by a skill, not in the ontology yet: green.
       "--tree-new-text": isDarkMode ? "#3fb950" : "#1a7f37",
       "--tree-skeleton-bg": isDarkMode
@@ -347,14 +347,32 @@ function OutlineView({
   const hasExpandedSuccessfully = useRef<boolean>(false);
   const pendingExpansionNodeId = useRef<string | null>(null);
 
-  // Skills are listed under the activity their proposal belongs to, and a
-  // proposed new activity under its parent. They are left out while the
-  // outline is being edited, so drag-and-drop indexes only count real nodes.
-  const shownSkills = editEnabled ? null : skillsByNode;
-  const shownNew = editEnabled ? null : newByParent;
+  // The skill whose proposal is open, if any, shown as a temporary row under
+  // the parent its proposal places it under (lib/outline/openSkill). That is
+  // the temporary node's primaryParentId, the parent the page loads the path
+  // through. Not shown while the outline is edited, so drag-and-drop only
+  // counts real nodes.
+  const openSkillNode = currentVisibleNode as any;
+  const openSkillId: string | null =
+    openSkillNode?._skillProposal && openSkillNode.primaryParentId
+      ? openSkillNode.id
+      : null;
+  const openSkillTitle: string = openSkillId ? openSkillNode.title || "" : "";
+  const openSkillParentId: string | null = openSkillId
+    ? openSkillNode.primaryParentId
+    : null;
+  // Memoized on plain values: a new object on every render would rebuild the
+  // tree, set it as state, and render again, without end.
+  const openSkill = useMemo<OpenSkill | null>(
+    () =>
+      openSkillId && openSkillParentId && !editEnabled
+        ? { id: openSkillId, title: openSkillTitle, parentId: openSkillParentId }
+        : null,
+    [openSkillId, openSkillTitle, openSkillParentId, editEnabled],
+  );
   const processTreeData = useCallback(
-    (data: TreeData[]): PaginatedTreeData[] => {
-      return data.map((node) => {
+    (data: TreeData[]): PaginatedTreeData[] =>
+      data.map((node) => {
         const processedNode: PaginatedTreeData = {
           ...node,
           allChildren: node.children ? [...node.children] : undefined,
@@ -367,42 +385,9 @@ function OutlineView({
           processedNode.children = processTreeData(processedNode.children);
         }
 
-        const row = node as PaginatedTreeData;
-        const isNodeRow =
-          !node.category && !row.isLoadMore && !row.isLoadingPlaceholder;
-        const skillRowOf = (
-          parentRowId: string,
-          skill: OutlineSkill,
-        ): PaginatedTreeData => ({
-          id: `${parentRowId}${SKILL_ROW_SUFFIX}${skill.name}`,
-          nodeId: node.nodeId,
-          nodeType: node.nodeType,
-          name: `(AI skill) ${skill.title || skill.name}`,
-          category: false,
-          skillRow: true,
-        });
-        for (const skill of (isNodeRow && shownSkills?.get(node.nodeId)) || [])
-          processedNode.children.push(skillRowOf(node.id, skill));
-        // An activity a skill proposes under this node, with its skills.
-        for (const activity of (isNodeRow && shownNew?.get(node.nodeId)) ||
-          []) {
-          const rowId = `${node.id}${NEW_ACTIVITY_ROW_SUFFIX}${activity.nodeId}`;
-          const newRow: PaginatedTreeData = {
-            id: rowId,
-            nodeId: node.nodeId,
-            nodeType: node.nodeType,
-            name: `(New) ${activity.title}`,
-            category: false,
-            newActivityRow: true,
-            children: activity.skills.map((skill) => skillRowOf(rowId, skill)),
-          };
-          processedNode.children.push(newRow);
-        }
-
         return processedNode;
-      });
-    },
-    [shownSkills, shownNew],
+      }),
+    [],
   );
 
   const handleLoadMore = useCallback(
@@ -501,17 +486,21 @@ function OutlineView({
 
   useEffect(() => {
     // Use tree data from current node's nodeTreeData field
-    setTreeData(processTreeData(treeViewData));
-  }, [treeViewData, processTreeData]);
+    setTreeData(
+      dedupeSkillRows(
+        placeOpenSkill(processTreeData(treeViewData), openSkill),
+        openSkill?.id,
+      ),
+    );
+  }, [treeViewData, processTreeData, openSkill]);
 
   const nodePathIndex = useMemo(() => {
     const index = new Map<string, string[][]>();
 
     const visit = (items: PaginatedTreeData[], path: string[]) => {
       for (const item of items) {
-        // A proposal's row shares its node's nodeId but is not an occurrence
-        // of it.
-        if (isProposalRow(item)) continue;
+        // A skill's row is indexed too: its nodeId is its proposal's own id,
+        // so finding it opens the parent its proposal places it under.
         const currentPath = [...path, item.id];
         const paths = index.get(item.nodeId);
         if (paths) {
@@ -571,11 +560,7 @@ function OutlineView({
       }
 
       const shouldExpandTarget =
-        expandTargetNode !== undefined
-          ? expandTargetNode
-          : reviewMode ||
-            !!shownSkills?.has(targetNodeId) ||
-            !!shownNew?.has(targetNodeId);
+        expandTargetNode !== undefined ? expandTargetNode : reviewMode;
 
       // Expand ALL occurrences by opening all ancestors in their respective paths
       for (const path of paths) {
@@ -605,12 +590,8 @@ function OutlineView({
             ensureExpandedWithLazyLoad(targetNode);
             if (targetNode.children) {
               for (const child of targetNode.children) {
-                // its collections, and a proposed new activity, so its
-                // skills show
-                if (
-                  (child.data.category || child.data.newActivityRow) &&
-                  !child.isOpen
-                ) {
+                // its collections, so its skills show
+                if (child.data.category && !child.isOpen) {
                   child.open();
                 }
               }
@@ -627,8 +608,6 @@ function OutlineView({
       nodePathIndex,
       expandAncestorCategories,
       reviewMode,
-      shownSkills,
-      shownNew,
       ensureExpandedWithLazyLoad,
     ],
   );
@@ -1301,11 +1280,10 @@ function OutlineView({
     const indentSize = Number.parseFloat(`${style.paddingLeft || 0}`);
     const inputRef = useRef<HTMLInputElement>(null);
     const isLoading = loadingStates.has(node.data.id);
-    // Category rows (collections) share their parent's nodeId, so they are not
-    // highlighted unless the row opts in (a category that is a node itself).
+    // A skill's row has its proposal's id, so it highlights when that
+    // temporary node is the one open.
     const isActiveNode =
       node.data.nodeId === currentVisibleNode?.id &&
-      !isProposalRow(node.data) &&
       (!node.data.category || !!(node.data as any).highlightWhenActive);
     const isPulsing =
       !!pulse &&
@@ -1513,8 +1491,9 @@ function OutlineView({
               <span
                 className={clsx(styles.nodeLabel, {
                   [styles.mutedLabel]: node.data.task || node.data.comments,
-                  [styles.skillLabel]: node.data.skillRow,
-                  [styles.newActivityLabel]: node.data.newActivityRow,
+                  [styles.skillLabel]:
+                    node.data.skillRow ||
+                    !!node.data.name?.startsWith("(AI skill)"),
                   [styles.categoryLabel]: node.data.category,
                   [styles.onetLabel]:
                     !node.data.category && !!node.data.oNetTask,
@@ -1685,6 +1664,9 @@ function OutlineView({
                 indent={INDENT_STEP}
                 overscanCount={50}
                 // onSelect={(selected) => setSelectedCount(selected.length)}
+                // A click selects the row and then activates it. onSelect is
+                // not used: tree.select() from code (following the page to
+                // the node it shows) fires it too, as if the row were clicked.
                 onActivate={(node) => {
                   if (node.data.category) {
                     const wasOpen = node.isOpen;
@@ -1698,12 +1680,11 @@ function OutlineView({
                     return;
                   }
                   if (isProposalRow(node.data)) {
-                    // Opens the review the proposal is in: of the activity
-                    // the skill belongs to, or of the node a new activity is
-                    // proposed under.
+                    // A skill is not stored: it is shown as a temporary node
+                    // in this UI, built from its proposal by the page.
                     isTreeClickRef.current = true;
                     treeActivatedNodeIdRef.current = node.data.nodeId;
-                    openReview(node.data.nodeId);
+                    openNode(node.data.nodeId);
                     return;
                   }
                   isTreeClickRef.current = true;

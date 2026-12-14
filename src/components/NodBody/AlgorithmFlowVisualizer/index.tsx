@@ -71,6 +71,11 @@ interface AlgorithmFlowVisualizerProps {
   editing?: boolean;
   parts?: PartOption[];
   onChange?: (next: IAlgorithm) => void;
+  /** The tallest the canvas grows to fit the chart. A tall chart in a short
+   * canvas is drawn too small to read. */
+  maxHeight?: number;
+  /** Whether to show the overview in the corner. */
+  miniMap?: boolean;
 }
 
 /**
@@ -85,6 +90,8 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
   editing = false,
   parts = [],
   onChange,
+  maxHeight = MAX_CANVAS,
+  miniMap = true,
 }) => {
   const theme = useTheme();
   const { fitView, zoomIn, zoomOut } = useReactFlow();
@@ -193,7 +200,7 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
     ? Math.min(1, (usableWidth * (1 - 2 * FIT.padding)) / width)
     : 1;
   const canvasHeight = Math.min(
-    MAX_CANVAS,
+    maxHeight,
     Math.max(
       editing ? MIN_CANVAS_EDITING : MIN_CANVAS,
       height * fitZoom + CANVAS_PAD,
@@ -335,7 +342,7 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
             />
             <LegendPanel />
             <PerformanceModelPanel algorithm={algorithm} />
-            {!panelOpen && <FlowMiniMap />}
+            {miniMap && !panelOpen && <FlowMiniMap />}
             <Background
               variant={BackgroundVariant.Dots}
               gap={18}

@@ -33,6 +33,17 @@ export const exitReview = (nodeId: string) => {
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 };
 
+/** Opens a node itself, not its review: a skill's proposal is opened this
+ * way too, as a temporary node the page builds in this UI. */
+export const openNode = (nodeId: string) => {
+  if (typeof window === "undefined") return;
+  const target = `#${nodeId}`;
+  // Always send the change, even when the hash already names the node: the
+  // page listens to the event to leave the review's mode.
+  window.history.pushState(null, "", `${window.location.pathname}${target}`);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+};
+
 /** Sent when proposals were written, so what counts them counts again. */
 export const PROPOSALS_SAVED = "review-proposals-saved";
 export const proposalsSaved = () => {

@@ -610,12 +610,37 @@ export async function resolvePathIds(
     seen.add(parentId);
     const p = await fetchNode(parentId);
     if (!p) break;
+    // A parent that knows its own path ends the walk: the rest of the way
+    // up is that path, read with the parent instead of one query per level.
+    const stored = storedPathOf(p);
+    if (stored && !chain.some((id) => stored.includes(id))) {
+      return {
+        pathIds: [...stored, ...chain.slice().reverse()],
+        usedPrimaryParentFallback: true,
+      };
+    }
     chain.push(p.id);
     cur = p;
     parentId = nextParentId(cur);
   }
   chain.reverse();
   return { pathIds: chain, usedPrimaryParentFallback: true };
+}
+
+/**
+ * A node's stored path from its root to itself, when it can be trusted: it
+ * ends at the node, and is not the stale `[self]` of a node that has a
+ * parent (see resolvePathIds).
+ */
+function storedPathOf(n: INode): string[] | null {
+  const path = n.pathIds;
+  if (!Array.isArray(path) || path.length === 0) return null;
+  if (path[path.length - 1] !== n.id) return null;
+  const hasParent =
+    !!n.primaryParentId ||
+    parentIdsFromGeneralizations(n.generalizations).length > 0;
+  if (path.length === 1 && !isRootNode(n) && hasParent) return null;
+  return path;
 }
 
 /**
