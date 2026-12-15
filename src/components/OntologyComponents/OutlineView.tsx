@@ -1,10 +1,18 @@
 import clsx from "clsx";
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { NodeApi, NodeRendererProps, Tree, TreeApi } from "react-arborist";
 import styles from "./drag.tree.module.css";
 import KeyboardArrowRightIcon from "@mui/icons-material/KeyboardArrowRight";
-import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
-import { Box, Skeleton, ToggleButton, Tooltip, useTheme } from "@mui/material";
+import { Box, ToggleButton, Tooltip, useTheme } from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
 import EditOffIcon from "@mui/icons-material/EditOff";
 import ChatIcon from "@mui/icons-material/Chat";
@@ -28,27 +36,34 @@ import { userHasOntologyEditAccess } from "@components/lib/utils/helpers";
 import CopyTitleButton from "./CopyTitleButton";
 import { openNode, useReviewMode } from "../Review/ReviewModeContext";
 import { OpenSkill, placeOpenSkill } from "@components/lib/outline/openSkill";
+import {
+  easeOutCubic,
+  offsetForMode,
+  resolveScrollMode,
+  revealChildrenOffset,
+  RowAlign,
+} from "@components/lib/outline/scroll";
 
 const COPY_BUTTON_CLASS = "outline-copy-button";
-
-const PULSE_ROW_SX = {
-  animation: "outline-row-pulse 900ms ease-out 2",
-  "@keyframes outline-row-pulse": {
-    "0%": {
-      boxShadow:
-        "inset 0 0 0 2px rgba(255, 138, 31, 0.95), inset 0 0 0 999px rgba(255, 138, 31, 0.18)",
-    },
-    "100%": {
-      boxShadow:
-        "inset 0 0 0 2px rgba(255, 138, 31, 0), inset 0 0 0 999px rgba(255, 138, 31, 0)",
-    },
-  },
-};
 
 const INDENT_STEP = 15;
 const INITIAL_LOAD_COUNT = 20;
 const LOAD_MORE_COUNT = 20;
 const EMPTY_SET = new Set<string>();
+
+/** How long a scroll to a row takes. */
+const GLIDE_MS = 260;
+/** Rows that appear this soon after their parent opens fade in. */
+const ENTER_WINDOW_MS = 450;
+/** Skeleton rows wait this long for the children, so a quick or prefetched
+ * read shows the rows themselves, without a flash of placeholders. */
+const SKELETON_DELAY_MS = 90;
+/** How long the pointer, or the keyboard focus, rests on a closed row before
+ * its children are read ahead. */
+const PREFETCH_INTENT_MS = 120;
+/** How long after a row opens its children may still be scrolled into view
+ * as they arrive. */
+const REVEAL_WINDOW_MS = 2000;
 
 interface PaginatedTreeData extends TreeData {
   isLoadMore?: boolean;
@@ -65,6 +80,33 @@ interface PaginatedTreeData extends TreeData {
    * skill's proposal id, whose temporary node it opens. */
   skillRow?: boolean;
 }
+
+/** How many rows to show while a node's children load: one per child, and
+ * one per collection that is not `main` (a category row). */
+const loadingCountFor = (parent: any): number => {
+  if (!parent?.specializations?.length) return 1;
+  let count = 0;
+  for (const collection of parent.specializations) {
+    if (collection.collectionName && collection.collectionName !== "main")
+      count += 1;
+    else count += (collection.nodes || []).length;
+  }
+  return Math.max(1, count);
+};
+
+const loadingPlaceholderRows = (
+  treeId: string,
+  nodeId: string,
+  count: number,
+): PaginatedTreeData[] =>
+  Array.from({ length: count }, (_, i) => ({
+    id: `${treeId}-loading-${i + 1}`,
+    nodeId: `${nodeId}-loading-${i + 1}`,
+    name: "",
+    nodeType: "loading",
+    category: false,
+    isLoadingPlaceholder: true,
+  })) as PaginatedTreeData[];
 
 /** A row added at render time for a proposal, not a node of the tree. */
 const isProposalRow = (d: PaginatedTreeData) => !!d.skillRow;
@@ -115,6 +157,62 @@ const dedupeSkillRows = (
   return prune(nodes);
 };
 
+type Row = NodeApi<PaginatedTreeData>;
+
+/**
+ * A function with one identity for the life of the component that always
+ * runs the latest `fn`. react-arborist rebuilds its whole node tree, and
+ * re-renders every row, whenever a prop it gets changes identity, so the
+ * callbacks given to it must not change.
+ */
+function useStableCallback<A extends unknown[], R>(
+  fn: (...args: A) => R,
+): (...args: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" &&
+  !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+/** TreeApi.select() also jumps the list to the row at once. The outline
+ * glides there itself, so it selects with that jump turned off. */
+function selectWithoutScroll(tree: TreeApi<PaginatedTreeData>, treeId: string) {
+  tree.openParents(treeId);
+  const api = tree as any;
+  api.scrollTo = () => undefined;
+  try {
+    tree.select(treeId);
+  } finally {
+    delete api.scrollTo;
+  }
+}
+
+/** What a row does when it is used. These keep one identity. */
+type RowActions = {
+  toggle: (node: Row) => void;
+  loadMore: (treeId: string) => void;
+  hoverStart: (node: Row) => void;
+  hoverEnd: () => void;
+  /** Whether a row appearing now under `parentId` fades in. */
+  isEntering: (parentId: string | undefined) => boolean;
+};
+
+/** What the rows show that is not in their data. */
+type RowState = {
+  activeNodeId: string | null;
+  pulse: { nodeId: string; key: number } | null;
+  loadingIds: Set<string>;
+  nodesWithComments: Set<string>;
+  specializationNumsUnder: { [key: string]: number };
+  showCopyButton: boolean;
+  actions: RowActions;
+};
+
+const RowContext = createContext<RowState | null>(null);
+
 function OutlineView({
   treeViewData,
   setSnackbarMessage,
@@ -130,6 +228,7 @@ function OutlineView({
   onInstantTreeUpdate,
   onExpandEllipsis,
   onOutlineNodeOpen,
+  onOutlineNodePrefetch,
   nodesWithComments = EMPTY_SET,
   searchTerm = "",
   selectAlign = "auto",
@@ -153,9 +252,12 @@ function OutlineView({
   ) => void;
   onExpandEllipsis?: (ellipsisNodeId: string) => void;
   onOutlineNodeOpen?: (node: NodeApi<PaginatedTreeData>) => Promise<void>;
+  /** Reads a closed row's children ahead, when the pointer or the keyboard
+   * focus rests on it, so opening it shows them at once. */
+  onOutlineNodePrefetch?: (row: TreeData) => void;
   nodesWithComments?: Set<string>;
   searchTerm?: string;
-  selectAlign?: "auto" | "smart" | "center" | "end" | "start";
+  selectAlign?: RowAlign;
   /** Shows a "copy title" button on hovered rows (and on the selected row). */
   showCopyButton?: boolean;
   expandAncestorCategories?: boolean;
@@ -169,12 +271,13 @@ function OutlineView({
   const [editEnabled, setEditEnabled] = useState(false);
   const [firstLoad, setFirstLoad] = useState(true);
   const [loadingStates, setLoadingStates] = useState<Set<string>>(new Set());
-  const loadingStatesRef = useRef(loadingStates);
+  // Rows whose children are being read, kept in step with the reads
+  // themselves: loadingStates reaches the rows a render later.
+  const inFlightRef = useRef(new Set<string>());
+  const containerRef = useRef<HTMLDivElement>(null);
   const isDarkMode = theme.palette.mode === "dark";
-
-  useEffect(() => {
-    loadingStatesRef.current = loadingStates;
-  }, [loadingStates]);
+  const getTree = () =>
+    treeRef.current as TreeApi<PaginatedTreeData> | null | undefined;
 
   const treeThemeVars = useMemo(
     () => ({
@@ -197,6 +300,13 @@ function OutlineView({
       "--tree-skeleton-bg": isDarkMode
         ? "rgba(255,255,255,0.08)"
         : "rgba(0,0,0,0.08)",
+      "--tree-skeleton-shine": isDarkMode
+        ? "rgba(255,255,255,0.15)"
+        : "rgba(0,0,0,0.13)",
+      // The keyboard focus, shown only while the keyboard is in use.
+      "--tree-focus-ring": isDarkMode
+        ? "rgba(144, 202, 249, 0.8)"
+        : "rgba(25, 118, 210, 0.65)",
     }),
     [isDarkMode, theme.palette.text.primary, theme.palette.text.secondary],
   );
@@ -219,122 +329,111 @@ function OutlineView({
     [onInstantTreeUpdate],
   );
 
-  const ensureExpandedWithLazyLoad = useCallback(
-    (node: NodeApi<PaginatedTreeData>) => {
-      if (!node.isInternal) return;
+  // Rows under these parents fade in when they appear, until the time kept
+  // here: the children of a row just opened, and the rows that replace its
+  // placeholders when its children arrive.
+  const enteringRef = useRef(new Map<string, number>());
+  const markEntering = useCallback((treeId: string) => {
+    enteringRef.current.set(treeId, performance.now() + ENTER_WINDOW_MS);
+  }, []);
+  const isEntering = useCallback((parentId: string | undefined) => {
+    if (!parentId) return false;
+    const until = enteringRef.current.get(parentId);
+    if (until === undefined) return false;
+    if (performance.now() <= until) return true;
+    enteringRef.current.delete(parentId);
+    return false;
+  }, []);
 
-      // Expand immediately (no waiting on network).
-      if (!node.isOpen) node.open();
+  const ensureExpandedWithLazyLoad = useStableCallback((node: Row) => {
+    if (!node.isInternal) return;
 
-      const needOutline =
-        onOutlineNodeOpen &&
-        (node.data.outlineSpineOnly || node.data.outlineLoadChildren);
+    // Expand immediately (no waiting on network).
+    if (!node.isOpen) node.open();
 
-      if (!needOutline) return;
-      if (loadingStatesRef.current.has(node.data.id)) return;
+    const needOutline =
+      onOutlineNodeOpen &&
+      (node.data.outlineSpineOnly || node.data.outlineLoadChildren);
 
-      // Prefer rendering known specialization titles immediately (if present)
-      // instead of flashing skeleton rows. We still run the outline fetch in
-      // the background to upgrade node types + lazy flags accurately.
-      if (
-        (node.data.children || []).filter(
-          (c) => !isProposalRow(c as PaginatedTreeData),
-        ).length === 0
-      ) {
-        const parent = (nodes as any)?.[node.data.nodeId];
-        if (parent?.specializations?.length) {
-          const childById: Record<string, any> = { ...(nodes as any) };
-          for (const c of parent.specializations || []) {
-            for (const link of c.nodes || []) {
-              if (!childById[link.id]) {
-                childById[link.id] = {
-                  id: link.id,
-                  title: link.title ?? link.id,
-                  // Best-effort; the outline fetch will replace with real nodeType.
-                  nodeType: "group",
-                };
-              }
+    if (!needOutline) return;
+    const treeId = node.data.id;
+    if (inFlightRef.current.has(treeId)) return;
+    inFlightRef.current.add(treeId);
+
+    // Prefer rendering known specialization titles immediately (if present)
+    // instead of skeleton rows. The outline fetch still runs, to upgrade
+    // node types and lazy flags.
+    if (
+      (node.data.children || []).filter(
+        (c) => !isProposalRow(c as PaginatedTreeData),
+      ).length === 0
+    ) {
+      const parent = (nodes as any)?.[node.data.nodeId];
+      let optimisticChildren: TreeData[] = [];
+      if (parent?.specializations?.length) {
+        const childById: Record<string, any> = { ...(nodes as any) };
+        for (const c of parent.specializations || []) {
+          for (const link of c.nodes || []) {
+            if (!childById[link.id]) {
+              childById[link.id] = {
+                id: link.id,
+                title: link.title ?? link.id,
+                // Best-effort; the outline fetch will replace with real nodeType.
+                nodeType: "group",
+              };
             }
           }
-          const optimisticChildren = buildOneLevelFromSpecializations(
-            parent,
-            node.data.id,
-            childById,
+        }
+        optimisticChildren = buildOneLevelFromSpecializations(
+          parent,
+          treeId,
+          childById,
+        );
+      }
+      if (optimisticChildren.length > 0) {
+        setNodeChildrenOptimistic(treeId, optimisticChildren);
+      } else {
+        // Skeleton rows, as many as the node has children, once the read
+        // has taken longer than SKELETON_DELAY_MS.
+        let skeletonCount = loadingCountFor(parent);
+        let skeletonShown = false;
+        const showSkeleton = () => {
+          if (!inFlightRef.current.has(treeId)) return;
+          skeletonShown = true;
+          setNodeChildrenOptimistic(
+            treeId,
+            loadingPlaceholderRows(treeId, node.data.nodeId, skeletonCount),
           );
-          if (optimisticChildren.length > 0) {
-            setNodeChildrenOptimistic(node.data.id, optimisticChildren);
-          } else {
-            setNodeChildrenOptimistic(node.data.id, [
-              {
-                id: `${node.data.id}-loading-1`,
-                nodeId: `${node.data.nodeId}-loading-1`,
-                name: "",
-                nodeType: "loading",
-                category: false,
-                isLoadingPlaceholder: true,
-              } as any,
-              {
-                id: `${node.data.id}-loading-2`,
-                nodeId: `${node.data.nodeId}-loading-2`,
-                name: "",
-                nodeType: "loading",
-                category: false,
-                isLoadingPlaceholder: true,
-              } as any,
-              {
-                id: `${node.data.id}-loading-3`,
-                nodeId: `${node.data.nodeId}-loading-3`,
-                name: "",
-                nodeType: "loading",
-                category: false,
-                isLoadingPlaceholder: true,
-              } as any,
-            ]);
-          }
-        } else {
-          // Fallback: show skeleton placeholder rows instantly.
-          setNodeChildrenOptimistic(node.data.id, [
-            {
-              id: `${node.data.id}-loading-1`,
-              nodeId: `${node.data.nodeId}-loading-1`,
-              name: "",
-              nodeType: "loading",
-              category: false,
-              isLoadingPlaceholder: true,
-            } as any,
-            {
-              id: `${node.data.id}-loading-2`,
-              nodeId: `${node.data.nodeId}-loading-2`,
-              name: "",
-              nodeType: "loading",
-              category: false,
-              isLoadingPlaceholder: true,
-            } as any,
-            {
-              id: `${node.data.id}-loading-3`,
-              nodeId: `${node.data.nodeId}-loading-3`,
-              name: "",
-              nodeType: "loading",
-              category: false,
-              isLoadingPlaceholder: true,
-            } as any,
-          ]);
+        };
+        window.setTimeout(showSkeleton, SKELETON_DELAY_MS);
+        // The parent is not cached: read it, to show as many skeleton rows
+        // as it has children instead of one.
+        if (!parent && fetchNode) {
+          fetchNode(node.data.nodeId)
+            .then((full) => {
+              if (!full) return;
+              skeletonCount = loadingCountFor(full);
+              if (skeletonShown) showSkeleton();
+            })
+            .catch(() => undefined);
         }
       }
+    }
 
-      setLoadingStates((s) => new Set(s).add(node.data.id));
-      Promise.resolve(onOutlineNodeOpen!(node))
-        .catch((err) => console.error(err))
-        .finally(() => {
-          setLoadingStates((s) => {
-            const n = new Set(s);
-            n.delete(node.data.id);
-            return n;
-          });
+    setLoadingStates((s) => new Set(s).add(treeId));
+    Promise.resolve(onOutlineNodeOpen!(node))
+      .catch((err) => console.error(err))
+      .finally(() => {
+        inFlightRef.current.delete(treeId);
+        // The rows that replace the placeholders fade in too.
+        markEntering(treeId);
+        setLoadingStates((s) => {
+          const n = new Set(s);
+          n.delete(treeId);
+          return n;
         });
-    },
-    [onOutlineNodeOpen, setNodeChildrenOptimistic, nodes],
-  );
+      });
+  });
 
   const [paginationState, setPaginationState] = useState<Map<string, number>>(
     new Map(),
@@ -409,77 +508,67 @@ function OutlineView({
         return;
       }
 
-      // Pagination logic for normal load-more nodes (for unclassified nodes)
+      // Pagination logic for normal load-more nodes (for unclassified nodes).
+      // The rows are in memory already, so they are shown at once.
       if (!loadMoreNode.parentId) return;
 
-      setLoadingStates((prev) => new Set(prev).add(loadMoreNodeId));
+      if (loadMoreNode.isTopLoader || loadMoreNode.isBottomLoader) {
+        const parentNode = findNode(
+          treeData,
+          loadMoreNode.parentId!,
+        ) as PaginatedTreeData;
+        if (!parentNode?.allChildren) return;
 
-      setTimeout(() => {
-        if (loadMoreNode.isTopLoader || loadMoreNode.isBottomLoader) {
-          const parentNode = findNode(
-            treeData,
-            loadMoreNode.parentId!,
-          ) as PaginatedTreeData;
-          if (!parentNode?.allChildren) return;
-
-          const currentWindow =
-            focusedWindowState.get(loadMoreNode.parentId!) ||
-            (() => {
-              const focusedIndex = parentNode.allChildren!.findIndex(
-                (child) => child.nodeId === currentVisibleNode?.id,
-              );
-              const startIndex = Math.max(
-                0,
-                focusedIndex - Math.floor(INITIAL_LOAD_COUNT / 2),
-              );
-              const endIndex = Math.min(
-                parentNode.allChildren!.length,
-                startIndex + INITIAL_LOAD_COUNT,
-              );
-              return { startIndex, endIndex };
-            })();
-
-          let newStartIndex = currentWindow.startIndex;
-          let newEndIndex = currentWindow.endIndex;
-
-          if (loadMoreNode.isTopLoader) {
-            newStartIndex = Math.max(
+        const currentWindow =
+          focusedWindowState.get(loadMoreNode.parentId!) ||
+          (() => {
+            const focusedIndex = parentNode.allChildren!.findIndex(
+              (child) => child.nodeId === currentVisibleNode?.id,
+            );
+            const startIndex = Math.max(
               0,
-              currentWindow.startIndex - LOAD_MORE_COUNT,
+              focusedIndex - Math.floor(INITIAL_LOAD_COUNT / 2),
             );
-          } else if (loadMoreNode.isBottomLoader) {
-            newEndIndex = Math.min(
+            const endIndex = Math.min(
               parentNode.allChildren!.length,
-              currentWindow.endIndex + LOAD_MORE_COUNT,
+              startIndex + INITIAL_LOAD_COUNT,
             );
-          }
+            return { startIndex, endIndex };
+          })();
 
-          setFocusedWindowState((prev) => {
-            const newState = new Map(prev);
-            newState.set(loadMoreNode.parentId!, {
-              startIndex: newStartIndex,
-              endIndex: newEndIndex,
-            });
-            return newState;
-          });
-        } else {
-          const currentLoaded =
-            loadMoreNode.loadedChildren || INITIAL_LOAD_COUNT;
-          const newLoadedCount = currentLoaded + LOAD_MORE_COUNT;
+        let newStartIndex = currentWindow.startIndex;
+        let newEndIndex = currentWindow.endIndex;
 
-          setPaginationState((prev) => {
-            const newState = new Map(prev);
-            newState.set(loadMoreNode.parentId!, newLoadedCount);
-            return newState;
-          });
+        if (loadMoreNode.isTopLoader) {
+          newStartIndex = Math.max(
+            0,
+            currentWindow.startIndex - LOAD_MORE_COUNT,
+          );
+        } else if (loadMoreNode.isBottomLoader) {
+          newEndIndex = Math.min(
+            parentNode.allChildren!.length,
+            currentWindow.endIndex + LOAD_MORE_COUNT,
+          );
         }
 
-        setLoadingStates((prev) => {
-          const newSet = new Set(prev);
-          newSet.delete(loadMoreNodeId);
-          return newSet;
+        setFocusedWindowState((prev) => {
+          const newState = new Map(prev);
+          newState.set(loadMoreNode.parentId!, {
+            startIndex: newStartIndex,
+            endIndex: newEndIndex,
+          });
+          return newState;
         });
-      }, 300);
+      } else {
+        const currentLoaded = loadMoreNode.loadedChildren || INITIAL_LOAD_COUNT;
+        const newLoadedCount = currentLoaded + LOAD_MORE_COUNT;
+
+        setPaginationState((prev) => {
+          const newState = new Map(prev);
+          newState.set(loadMoreNode.parentId!, newLoadedCount);
+          return newState;
+        });
+      }
     },
     [treeData, onExpandEllipsis, currentVisibleNode?.id, focusedWindowState],
   );
@@ -613,33 +702,180 @@ function OutlineView({
   );
 
 
-  const alignRow = useCallback(
-    (treeId: string, align: NonNullable<typeof selectAlign>) => {
-      const tree = treeRef.current as any;
-      if (!tree) return;
-      if (align !== "center") {
-        tree.scrollTo(treeId, align);
+  // ── Scrolling ──
+  // The outline scrolls by itself in three cases: to the node the page opens,
+  // to a pulsed row, and down to show the children of a row the user opens.
+  // Each scroll glides; anything the user does with the pointer, wheel or
+  // keys stops it.
+  const glideFrameRef = useRef<number | null>(null);
+  const scrollTokenRef = useRef(0);
+  const pendingRevealRef = useRef<{ treeId: string; until: number } | null>(
+    null,
+  );
+
+  const stopGlide = useCallback(() => {
+    if (glideFrameRef.current !== null) {
+      cancelAnimationFrame(glideFrameRef.current);
+    }
+    glideFrameRef.current = null;
+  }, []);
+
+  /** The user scrolled, clicked or pressed a key: what they do wins over a
+   * scroll the outline started. */
+  const yieldToUser = useCallback(() => {
+    stopGlide();
+    scrollTokenRef.current += 1;
+    pendingRevealRef.current = null;
+  }, [stopGlide]);
+
+  /** Scrolls the list to `target()`, read again on each frame, so a row that
+   * moves while rows open above it is still where the scroll ends. */
+  const glideTo = useCallback(
+    (el: HTMLElement, target: () => number | null) => {
+      stopGlide();
+      const clamp = (v: number) =>
+        Math.max(0, Math.min(el.scrollHeight - el.clientHeight, v));
+      const first = target();
+      if (first === null) return;
+      const goal = clamp(first);
+      const distance = goal - el.scrollTop;
+      if (Math.abs(distance) < 1) return;
+      if (prefersReducedMotion()) {
+        el.scrollTop = goal;
         return;
       }
-      const index = tree.idToIndex?.[treeId];
-      const list = tree.list?.current;
-      if (index === undefined || !list) return;
-      const paddingTop = tree.props?.paddingTop ?? 0;
-      const rowTop = paddingTop + index * tree.rowHeight;
-      list.scrollTo(
-        Math.max(0, rowTop - (tree.height - tree.rowHeight) / 2),
-      );
+      // A long way is jumped but for its last screen: the rows passed on the
+      // way are not worth watching.
+      let from = el.scrollTop;
+      if (Math.abs(distance) > el.clientHeight * 2) {
+        from = goal - Math.sign(distance) * el.clientHeight;
+        el.scrollTop = from;
+      }
+      const startedAt = performance.now();
+      const frame = (now: number) => {
+        const to = target();
+        if (to === null) {
+          glideFrameRef.current = null;
+          return;
+        }
+        const p = Math.min(1, (now - startedAt) / GLIDE_MS);
+        el.scrollTop = from + (clamp(to) - from) * easeOutCubic(p);
+        glideFrameRef.current = p < 1 ? requestAnimationFrame(frame) : null;
+      };
+      glideFrameRef.current = requestAnimationFrame(frame);
     },
-    [treeRef],
+    [stopGlide],
   );
+
+  /** Glides a row into view. It waits two frames first, so rows opened
+   * above it in the same step have reached the list. */
+  const scrollRowIntoView = useCallback(
+    (treeId: string, align: RowAlign) => {
+      const token = ++scrollTokenRef.current;
+      let tries = 0;
+      const begin = () => {
+        if (token !== scrollTokenRef.current) return;
+        const tree = treeRef.current as TreeApi<PaginatedTreeData> | null;
+        const el = tree?.listEl.current;
+        if (!tree || !el) return;
+        const index = tree.idToIndex[treeId];
+        if (index === undefined) {
+          if (++tries < 40) requestAnimationFrame(begin);
+          return;
+        }
+        const rowHeight = tree.rowHeight;
+        const padding = tree.props.paddingTop ?? 0;
+        const mode = resolveScrollMode(
+          padding + index * rowHeight,
+          rowHeight,
+          { top: el.scrollTop, height: el.clientHeight },
+          align,
+        );
+        if (mode === "none") return;
+        glideTo(el, () => {
+          const i = tree.idToIndex[treeId];
+          return i === undefined
+            ? null
+            : offsetForMode(mode, padding + i * rowHeight, rowHeight, el.clientHeight);
+        });
+      };
+      requestAnimationFrame(() => requestAnimationFrame(begin));
+    },
+    [treeRef, glideTo],
+  );
+
+  /** Selects a row, as a click would, and glides it into view. */
+  const selectRow = useCallback(
+    (treeId: string, align: RowAlign) => {
+      const tree = treeRef.current as TreeApi<PaginatedTreeData> | null;
+      if (!tree) return;
+      selectWithoutScroll(tree, treeId);
+      scrollRowIntoView(treeId, align);
+    },
+    [treeRef, scrollRowIntoView],
+  );
+
+  /** Scrolls down to show the children of the row asked for by
+   * requestReveal, as far as they fit without the row leaving the top. */
+  const runReveal = useCallback(() => {
+    const pending = pendingRevealRef.current;
+    if (!pending) return;
+    if (performance.now() > pending.until) {
+      pendingRevealRef.current = null;
+      return;
+    }
+    const tree = treeRef.current as TreeApi<PaginatedTreeData> | null;
+    const el = tree?.listEl.current;
+    if (!tree || !el) return;
+    const index = tree.idToIndex[pending.treeId];
+    if (index === undefined) return;
+    const parent = tree.visibleNodes[index];
+    if (!parent?.isOpen) return;
+    let end = index + 1;
+    while (
+      end < tree.visibleNodes.length &&
+      tree.visibleNodes[end].level > parent.level
+    ) {
+      end += 1;
+    }
+    if (end === index + 1) return;
+    const rowHeight = tree.rowHeight;
+    const padding = tree.props.paddingTop ?? 0;
+    const view = { top: el.scrollTop, height: el.clientHeight };
+    const target = revealChildrenOffset(
+      padding + index * rowHeight,
+      padding + end * rowHeight,
+      rowHeight,
+      view,
+    );
+    if (target > view.top + 1) glideTo(el, () => target);
+  }, [treeRef, glideTo]);
+
+  /** Shows a just-opened row's children: now, and again as they load. */
+  const requestReveal = useCallback(
+    (treeId: string) => {
+      pendingRevealRef.current = {
+        treeId,
+        until: performance.now() + REVEAL_WINDOW_MS,
+      };
+      requestAnimationFrame(() => requestAnimationFrame(runReveal));
+    },
+    [runReveal],
+  );
+
+  // Children that arrive later (a lazy read) are revealed when they land.
+  useEffect(() => {
+    if (!pendingRevealRef.current) return;
+    requestAnimationFrame(() => requestAnimationFrame(runReveal));
+  }, [treeData, runReveal]);
 
   const lastPulseKeyRef = useRef<number | null>(null);
   useEffect(() => {
     if (!pulse || lastPulseKeyRef.current === pulse.key) return;
     lastPulseKeyRef.current = pulse.key;
     const path = nodePathIndex.get(pulse.nodeId)?.[0];
-    if (path) alignRow(path[path.length - 1], "center");
-  }, [pulse, nodePathIndex, alignRow]);
+    if (path) scrollRowIntoView(path[path.length - 1], "center");
+  }, [pulse, nodePathIndex, scrollRowIntoView]);
 
   // Track whether the last navigation attempt needs to wait for new treeData.
   const expansionPendingForTreeData = useRef(false);
@@ -647,6 +883,8 @@ function OutlineView({
   // navigation (focused node changed) from an incidental treeData update caused
   // by expanding an unrelated node — we must NOT scroll in the latter case.
   const lastScrolledNodeIdRef = useRef<string | null>(null);
+  // The target and the rows it was at when its ancestors were last opened.
+  const expandedSignatureRef = useRef<string | null>(null);
   const lastReviewModeRef = useRef(reviewMode);
 
   useEffect(() => {
@@ -680,15 +918,6 @@ function OutlineView({
       return;
     }
 
-    // Reset expansion tracking for this new navigation
-    hasExpandedSuccessfully.current = false;
-    pendingExpansionNodeId.current = null;
-
-    // Defer by one animation frame so react-arborist has had time to commit
-    // the latest treeData into its internal node map before we call tree.get().
-    // Without this, treeData can have updated in React state while the tree
-    // API still reflects the previous render — causing findNodesByNodeId to
-    // return nothing and leaving the target stuck in pendingExpansionNodeId.
     // Only scroll/select when the focused node actually changed. When this
     // effect re-fires solely because `treeData` changed (e.g. the user expanded
     // an unrelated node and its children loaded), the outline must stay where it
@@ -699,23 +928,40 @@ function OutlineView({
     const isNewNavigation =
       lastScrolledNodeIdRef.current !== targetNodeId || reviewModeJustActivated;
 
+    isTreeClickRef.current = false;
+    setFirstLoad(false);
+
+    // The rows the target is at. Its ancestors are opened again only on a
+    // new navigation or when it turns up somewhere new; otherwise a row the
+    // user closed on its path would spring open whenever any other row
+    // loaded its children.
+    const occurrences = nodePathIndex.get(targetNodeId);
+    const signature = occurrences
+      ? `${targetNodeId}|${occurrences.map((p) => p[p.length - 1]).join("|")}`
+      : null;
+    if (!isNewNavigation && signature === expandedSignatureRef.current) return;
+
+    // Reset expansion tracking for this navigation
+    hasExpandedSuccessfully.current = false;
+    pendingExpansionNodeId.current = null;
+
+    // Defer by one animation frame so react-arborist has had time to commit
+    // the latest treeData into its internal node map before we call tree.get().
+    // Without this, treeData can have updated in React state while the tree
+    // API still reflects the previous render — causing findNodesByNodeId to
+    // return nothing and leaving the target stuck in pendingExpansionNodeId.
     const rafId = requestAnimationFrame(() => {
       expandNodeById(targetNodeId);
 
       // Select and scroll to the target node
       const paths = nodePathIndex.get(targetNodeId);
       if (paths && paths.length > 0) {
+        expandedSignatureRef.current = signature;
         // Select the first occurrence found
         const treeId = paths[0][paths[0].length - 1];
         if (isNewNavigation) {
-          tree.select(treeId, { align: selectAlign });
+          selectRow(treeId, selectAlign);
           lastScrolledNodeIdRef.current = targetNodeId;
-          if (selectAlign !== "auto") {
-            // Align again once the list has rendered the rows just opened.
-            requestAnimationFrame(() =>
-              requestAnimationFrame(() => alignRow(treeId, selectAlign)),
-            );
-          }
         }
         expansionPendingForTreeData.current = false;
       } else {
@@ -723,9 +969,6 @@ function OutlineView({
         expansionPendingForTreeData.current = true;
       }
     });
-
-    isTreeClickRef.current = false;
-    setFirstLoad(false);
 
     return () => cancelAnimationFrame(rafId);
     // `treeData` is included so this retries after the platform reloads its
@@ -736,10 +979,10 @@ function OutlineView({
     treeRef,
     currentVisibleNode?.id,
     expandNodeById,
-    findNodesByNodeId,
+    nodePathIndex,
     treeData,
     selectAlign,
-    alignRow,
+    selectRow,
     reviewMode,
   ]);
 
@@ -763,7 +1006,7 @@ function OutlineView({
         if (tree && currentVisibleNode?.id) {
           const targetNodes = findNodesByNodeId(tree, currentVisibleNode.id);
           if (targetNodes.length > 0) {
-            tree.select(targetNodes[0].id, { align: selectAlign });
+            selectRow(targetNodes[0].id, selectAlign);
             lastScrolledNodeIdRef.current = currentVisibleNode.id;
           }
         }
@@ -802,6 +1045,7 @@ function OutlineView({
     findNodesByNodeId,
     currentVisibleNode?.id,
     selectAlign,
+    selectRow,
   ]);
 
   useEffect(() => {
@@ -1272,290 +1516,182 @@ function OutlineView({
   //   return isRootNode ? `tree-root-${id}` : id;
   // };
 
-  function Node({
-    node,
-    style,
-    dragHandle,
-  }: NodeRendererProps<PaginatedTreeData>) {
-    const indentSize = Number.parseFloat(`${style.paddingLeft || 0}`);
-    const inputRef = useRef<HTMLInputElement>(null);
-    const isLoading = loadingStates.has(node.data.id);
-    // A skill's row has its proposal's id, so it highlights when that
-    // temporary node is the one open.
-    const isActiveNode =
-      node.data.nodeId === currentVisibleNode?.id &&
-      (!node.data.category || !!(node.data as any).highlightWhenActive);
-    const isPulsing =
-      !!pulse &&
-      node.data.nodeId === pulse.nodeId &&
-      !isProposalRow(node.data) &&
-      (!node.data.category || !!(node.data as any).highlightWhenActive);
+  // ── Rows and the tree's callbacks ──
+  // Everything given to <Tree> keeps one identity: react-arborist rebuilds its
+  // node tree and re-renders every row whenever one of its props changes.
 
-    if (node.data.isLoadingPlaceholder) {
-      const width = node.data.id.endsWith("-1")
-        ? "74%"
-        : node.data.id.endsWith("-2")
-          ? "58%"
-          : "66%";
-      return (
-        <Box
-          style={style}
-          className={clsx(styles.node, styles.loadMoreNode)}
-          id={node.data.id}
-          sx={{
-            px: 0.75,
-            py: 0.35,
-            display: "flex",
-            alignItems: "center",
-            gap: 1,
-            opacity: 0.95,
-            borderLeft: "2px solid transparent",
-          }}
-        >
-          <Box className={styles.indentLines}>
-            {new Array(indentSize / INDENT_STEP).fill(0).map((_, index) => {
-              return <div key={index}></div>;
-            })}
-          </Box>
-          <Box sx={{ flex: 1, pr: 1 }}>
-            <Skeleton
-              animation="wave"
-              variant="rounded"
-              height={16}
-              width={width}
-              sx={{
-                borderRadius: "8px",
-                bgcolor: (theme) =>
-                  theme.palette.mode === "dark"
-                    ? "rgba(255,255,255,0.08)"
-                    : "rgba(0,0,0,0.08)",
-              }}
-            />
-          </Box>
-        </Box>
-      );
+  /** Opens a row the user asked to open: reads its children when needed,
+   * fades them in, and scrolls them into view. */
+  const openByUser = useStableCallback((node: Row) => {
+    if (!node.isInternal) return;
+    markEntering(node.data.id);
+    ensureExpandedWithLazyLoad(node);
+    requestReveal(node.data.id);
+  });
+
+  const toggleByUser = useStableCallback((node: Row) => {
+    if (!node.isInternal) return;
+    if (node.isOpen) node.close();
+    else openByUser(node);
+  });
+
+  const loadMore = useStableCallback((treeId: string) => handleLoadMore(treeId));
+
+  const prefetchTimerRef = useRef<number | undefined>(undefined);
+  const cancelPrefetch = useCallback(
+    () => window.clearTimeout(prefetchTimerRef.current),
+    [],
+  );
+  /** Reads a closed row's children ahead once the pointer or the keyboard
+   * focus has rested on it for PREFETCH_INTENT_MS. */
+  const schedulePrefetch = useStableCallback((node: Row) => {
+    const d = node.data;
+    if (
+      !onOutlineNodePrefetch ||
+      node.isOpen ||
+      !(d.outlineSpineOnly || d.outlineLoadChildren) ||
+      inFlightRef.current.has(d.id)
+    ) {
+      return;
     }
-
-    if (node.data.isLoadMore) {
-      let displayText = "•••";
-
-      return (
-        <Tooltip
-          title={node.data.name}
-          arrow
-          placement="top"
-          slotProps={{
-            popper: {
-              sx: {
-                "& .MuiTooltip-tooltip": {
-                  backgroundColor: (theme) =>
-                    theme.palette.mode === "dark" ? "#424242" : "#616161",
-                  color: "#fff",
-                  fontSize: "0.875rem",
-                  fontWeight: 500,
-                  borderRadius: "8px",
-                  padding: "8px 12px",
-                  boxShadow: "0 4px 14px rgba(0,0,0,0.15)",
-                },
-                "& .MuiTooltip-arrow": {
-                  color: (theme) =>
-                    theme.palette.mode === "dark" ? "#424242" : "#616161",
-                },
-              },
-            },
-          }}
-        >
-          <Box
-            style={style}
-            className={clsx(styles.node, styles.loadMoreNode)}
-            id={node.data.id}
-            onClick={() => !isLoading && handleLoadMore(node.data.id)}
-            sx={{
-              cursor: isLoading ? "default" : "pointer",
-              transition: "background-color 0.2s ease",
-              borderRadius: "8px",
-              minHeight: "24px",
-              px: 0.75,
-              userSelect: "none",
-              borderLeft: "2px solid transparent",
-              "&:hover": {
-                backgroundColor: isLoading
-                  ? "transparent"
-                  : "rgba(255, 165, 0, 0.08)",
-              },
-              "&:active": {
-                backgroundColor: isLoading
-                  ? "transparent"
-                  : "rgba(255, 165, 0, 0.12)",
-              },
-            }}
-          >
-            <Box className={styles.indentLines}>
-              {new Array(indentSize / INDENT_STEP).fill(0).map((_, index) => {
-                return <div key={index}></div>;
-              })}
-            </Box>
-            <FolderArrow node={node as NodeApi<PaginatedTreeData>} />
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                color: isLoading
-                  ? "rgba(255, 165, 0, 0.45)"
-                  : "rgba(255, 165, 0, 0.7)",
-                fontSize: "16px",
-                fontWeight: 700,
-                transition: "all 0.2s ease-in-out",
-                ".loadMoreNode:hover &": {
-                  color: isLoading ? "rgba(255, 165, 0, 0.45)" : "#ff9800",
-                },
-              }}
-            >
-              {isLoading ? (
-                <Box
-                  sx={{
-                    width: "16px",
-                    height: "16px",
-                    border: "2px solid rgba(255, 165, 0, 0.3)",
-                    borderTop: "2px solid rgba(255, 165, 0, 0.8)",
-                    borderRadius: "50%",
-                    animation: "spin 1s linear infinite",
-                    "@keyframes spin": {
-                      "0%": { transform: "rotate(0deg)" },
-                      "100%": { transform: "rotate(360deg)" },
-                    },
-                  }}
-                />
-              ) : (
-                displayText
-              )}
-            </Box>
-          </Box>
-        </Tooltip>
-      );
-    }
-
-    return (
-      <Box
-        ref={dragHandle}
-        style={style}
-        className={clsx(styles.node, styles.treeNode, node.state, {
-          [styles.activeNode]: isActiveNode,
-        })}
-        id={node.data.id}
-        sx={{
-          ...(showCopyButton
-            ? {
-                [`& .${COPY_BUTTON_CLASS}`]: {
-                  opacity: isActiveNode ? 1 : 0,
-                  transition: "opacity 120ms ease",
-                },
-                [`&:hover .${COPY_BUTTON_CLASS}, & .${COPY_BUTTON_CLASS}:focus-visible`]:
-                  { opacity: 1 },
-              }
-            : {}),
-          ...(isPulsing ? PULSE_ROW_SX : {}),
-        }}
-      >
-        <Box className={styles.indentLines}>
-          {new Array(indentSize / INDENT_STEP).fill(0).map((_, index) => {
-            return <div key={index}></div>;
-          })}
-        </Box>
-        <Box
-          className={clsx(styles.arrowHitbox, {
-            [styles.clickableArrow]: node.isInternal,
-          })}
-          onClick={(e) => {
-            if (node.isInternal) {
-              e.stopPropagation();
-              const wasOpen = node.isOpen;
-              node.toggle();
-              if (!wasOpen) {
-                ensureExpandedWithLazyLoad(node);
-              }
-            }
-          }}
-        >
-          <FolderArrow node={node} />
-        </Box>
-        <Box className={styles.labelContainer}>
-          <span
-            className={clsx(styles.text, {
-              [styles.categoryText]: node.data.category,
-            })}
-          >
-            {node.isEditing ? (
-              <Input node={node} inputRef={inputRef} />
-            ) : (
-              <span
-                className={clsx(styles.nodeLabel, {
-                  [styles.mutedLabel]: node.data.task || node.data.comments,
-                  [styles.skillLabel]:
-                    node.data.skillRow ||
-                    !!node.data.name?.startsWith("(AI skill)"),
-                  [styles.categoryLabel]: node.data.category,
-                  [styles.onetLabel]:
-                    !node.data.category && !!node.data.oNetTask,
-                })}
-              >
-                <span className={styles.nodeTitle}>{node.data.name}</span>
-                {!node.data.category &&
-                  !isProposalRow(node.data) &&
-                  nodesWithComments.has(node.data.nodeId) && (
-                    <Tooltip title="You have unread comments" arrow>
-                      <ChatIcon className={styles.commentIcon} />
-                    </Tooltip>
-                  )}
-                {specializationNumsUnder[node.data.id] > 0 && (
-                  <Tooltip
-                    title={`Total number of ${node.data.name.toLowerCase() === "act" ? "activities" : "entities"} under this sub-ontology`}
-                    arrow
-                  >
-                    <Box component="span" className={styles.countBadge}>
-                      {specializationNumsUnder[node.data.id]}
-                    </Box>
-                  </Tooltip>
-                )}
-                {specializationNumsUnder[`${node.data.id}-extra`] > 0 && (
-                  <Tooltip
-                    title={
-                      "Total number of O*Net tasks under this sub-ontology"
-                    }
-                    arrow
-                  >
-                    <Box component="span" className={styles.countBadge}>
-                      {specializationNumsUnder[`${node.data.id}-extra`]}
-                    </Box>
-                  </Tooltip>
-                )}
-                {(node.data.actionAlternatives || []).length > 0 && (
-                  <Box component="span" className={styles.alternativesLabel}>
-                    Alternatives:
-                  </Box>
-                )}
-                {(node.data.actionAlternatives || []).length > 0 && (
-                  <Box component="span" className={styles.alternativesText}>
-                    {(node.data.actionAlternatives || []).join(", ")}
-                  </Box>
-                )}
-                {showCopyButton &&
-                  !node.data.isLoadMore &&
-                  !isProposalRow(node.data) && (
-                  <CopyTitleButton
-                    text={node.data.name}
-                    className={COPY_BUTTON_CLASS}
-                    sx={{ ml: 0.75, verticalAlign: "middle" }}
-                  />
-                )}
-              </span>
-            )}
-          </span>
-        </Box>
-      </Box>
+    window.clearTimeout(prefetchTimerRef.current);
+    prefetchTimerRef.current = window.setTimeout(
+      () => onOutlineNodePrefetch(d),
+      PREFETCH_INTENT_MS,
     );
-  }
-// #078ded
+  });
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(prefetchTimerRef.current);
+      stopGlide();
+    },
+    [stopGlide],
+  );
+
+  const rowActions = useMemo<RowActions>(
+    () => ({
+      toggle: toggleByUser,
+      loadMore,
+      hoverStart: schedulePrefetch,
+      hoverEnd: cancelPrefetch,
+      isEntering,
+    }),
+    [toggleByUser, loadMore, schedulePrefetch, cancelPrefetch, isEntering],
+  );
+
+  const rowState = useMemo<RowState>(
+    () => ({
+      activeNodeId: currentVisibleNode?.id ?? null,
+      pulse,
+      loadingIds: loadingStates,
+      nodesWithComments,
+      specializationNumsUnder,
+      showCopyButton,
+      actions: rowActions,
+    }),
+    [
+      currentVisibleNode?.id,
+      pulse,
+      loadingStates,
+      nodesWithComments,
+      specializationNumsUnder,
+      showCopyButton,
+      rowActions,
+    ],
+  );
+
+  // A click selects the row and then activates it. onSelect is not used:
+  // tree.select() from code (following the page to the node it shows) fires
+  // it too, as if the row were clicked.
+  const handleActivate = useStableCallback((node: Row) => {
+    if (node.data.category) {
+      toggleByUser(node);
+      return;
+    }
+    if (node.data.isLoadMore) {
+      return;
+    }
+    if (isProposalRow(node.data)) {
+      // A skill is not stored: it is shown as a temporary node in this UI,
+      // built from its proposal by the page.
+      isTreeClickRef.current = true;
+      treeActivatedNodeIdRef.current = node.data.nodeId;
+      openNode(node.data.nodeId);
+      return;
+    }
+    isTreeClickRef.current = true;
+    treeActivatedNodeIdRef.current = node.data.nodeId;
+    onOpenNodesTree(node.data.nodeId, node.data.name, node.data);
+    // Selecting a node should also expand it (and lazy-load children if needed).
+    if (!node.isOpen) {
+      openByUser(node);
+    }
+  });
+
+  const handleFocus = useStableCallback((node: Row) => schedulePrefetch(node));
+  const handleTreeMove = useStableCallback(handleMove);
+  const disableDrag = useCallback(
+    (data: any) => !editEnabled || !!data?.oNetTask,
+    [editEnabled],
+  );
+  const disableDrop = useCallback(
+    ({ dragNodes }: any) =>
+      !editEnabled || dragNodes?.some((n: any) => !!n.data?.oNetTask),
+    [editEnabled],
+  );
+
+  /**
+   * Keys react-arborist leaves out or does not load for: Enter opens the
+   * focused node as a click does, and → or Space open a row whose children
+   * are not read yet. The rest (↑ ↓ ← Home End PageUp PageDown, typing to
+   * jump) are react-arborist's own. Marks the keyboard as in use, which shows
+   * the focus ring.
+   */
+  const handleKeyDownCapture = useStableCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      yieldToUser();
+      containerRef.current?.setAttribute("data-keyboard", "");
+      const tree = getTree();
+      if (!tree || tree.isEditing || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      // A key pressed in a control inside a row (the copy button) is its own.
+      const role = (e.target as HTMLElement).getAttribute?.("role");
+      if (role !== "tree" && role !== "treeitem") return;
+      const node = tree.focusedNode as Row | null;
+      if (!node) return;
+      const takeKey = () => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      if (e.key === "Enter") {
+        takeKey();
+        if (node.data.isLoadMore) {
+          loadMore(node.data.id);
+        } else {
+          node.select();
+          node.activate();
+        }
+        return;
+      }
+      if (e.key === "ArrowRight" && node.isInternal && !node.isOpen) {
+        takeKey();
+        openByUser(node);
+        return;
+      }
+      if (e.key === " " && node.isInternal) {
+        takeKey();
+        toggleByUser(node);
+      }
+    },
+  );
+
+  const handlePointerDownCapture = useCallback(() => {
+    containerRef.current?.removeAttribute("data-keyboard");
+    yieldToUser();
+  }, [yieldToUser]);
+
   return (
     <Box className={styles.container}>
       {treeType !== "oNet" && userHasOntologyEditAccess(user, appName) && (
@@ -1631,7 +1767,12 @@ function OutlineView({
       )}
       <Box className={styles.split}>
         <Box
+          ref={containerRef}
           className={styles.treeContainer}
+          onKeyDownCapture={handleKeyDownCapture}
+          onPointerDownCapture={handlePointerDownCapture}
+          onWheel={yieldToUser}
+          onTouchStart={yieldToUser}
           sx={{
             ...treeThemeVars,
             backgroundColor: (theme) =>
@@ -1645,76 +1786,337 @@ function OutlineView({
             overflow: "hidden",
           }}
         >
-          <FillFlexParent>
-            {(dimens) => (
-              <Tree
-                {...dimens}
-                ref={treeRef}
-                data={treeData}
-                onMove={handleMove}
-                selectionFollowsFocus={false}
-                disableMultiSelection
-                // ref={(t) => setTree(t)}   ref={treeRef}
-                openByDefault={false}
-                searchTerm={searchTerm}
-                className={styles.tree}
-                rowClassName={styles.row}
-                rowHeight={30}
-                paddingTop={2}
-                indent={INDENT_STEP}
-                overscanCount={50}
-                // onSelect={(selected) => setSelectedCount(selected.length)}
-                // A click selects the row and then activates it. onSelect is
-                // not used: tree.select() from code (following the page to
-                // the node it shows) fires it too, as if the row were clicked.
-                onActivate={(node) => {
-                  if (node.data.category) {
-                    const wasOpen = node.isOpen;
-                    node.toggle();
-                    if (!wasOpen) {
-                      ensureExpandedWithLazyLoad(node as any);
-                    }
-                    return;
-                  }
-                  if (node.data.isLoadMore) {
-                    return;
-                  }
-                  if (isProposalRow(node.data)) {
-                    // A skill is not stored: it is shown as a temporary node
-                    // in this UI, built from its proposal by the page.
-                    isTreeClickRef.current = true;
-                    treeActivatedNodeIdRef.current = node.data.nodeId;
-                    openNode(node.data.nodeId);
-                    return;
-                  }
-                  isTreeClickRef.current = true;
-                  treeActivatedNodeIdRef.current = node.data.nodeId;
-                  onOpenNodesTree(node.data.nodeId, node.data.name, node.data);
-                  // Selecting a node should also expand it (and lazy-load children if needed).
-                  if (!node.isOpen) {
-                    ensureExpandedWithLazyLoad(node as any);
-                  }
-                }}
-                disableDrag={(data: any) =>
-                  !editEnabled || !!data?.oNetTask
-                }
-                disableDrop={({ dragNodes }: any) =>
-                  !editEnabled ||
-                  dragNodes?.some((n: any) => !!n.data?.oNetTask)
-                }
-                // onScroll={}
-                // onMove={handleMove}
-              >
-                {Node}
-              </Tree>
-            )}
-          </FillFlexParent>
+          <RowContext.Provider value={rowState}>
+            <FillFlexParent>
+              {(dimens) => (
+                <Tree
+                  {...dimens}
+                  ref={treeRef}
+                  data={treeData}
+                  onMove={handleTreeMove}
+                  selectionFollowsFocus={false}
+                  disableMultiSelection
+                  openByDefault={false}
+                  searchTerm={searchTerm}
+                  className={styles.tree}
+                  rowClassName={styles.row}
+                  rowHeight={30}
+                  paddingTop={2}
+                  indent={INDENT_STEP}
+                  overscanCount={50}
+                  onActivate={handleActivate}
+                  onFocus={handleFocus}
+                  disableDrag={disableDrag}
+                  disableDrop={disableDrop}
+                >
+                  {OutlineRow}
+                </Tree>
+              )}
+            </FillFlexParent>
+          </RowContext.Provider>
         </Box>
       </Box>
     </Box>
   );
 }
-export default OutlineView;
+
+// The page re-renders often for reasons the outline does not show (the
+// detail panel loading, a snackbar); the outline renders only when its own
+// props change.
+export default memo(OutlineView);
+
+const IndentLines = ({ indent }: { indent: number }) => (
+  <div className={styles.indentLines}>
+    {Array.from(
+      { length: Math.max(0, Math.round(indent / INDENT_STEP)) },
+      (_, index) => (
+        <div key={index} />
+      ),
+    )}
+  </div>
+);
+
+/**
+ * One row of the outline. It is defined here, outside OutlineView, so its
+ * identity never changes: react-arborist renders it as a component, and a new
+ * function on each render would unmount and remount every row. What changes
+ * (the open node, loading rows, counts) comes through RowContext.
+ */
+function OutlineRow({
+  node,
+  style,
+  dragHandle,
+}: NodeRendererProps<PaginatedTreeData>) {
+  const ctx = useContext(RowContext);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Decided once, when the row appears: a row that comes in with an
+  // expansion fades in, and re-rendering it later never replays that.
+  const [enteredAt] = useState<number | null>(() =>
+    ctx?.actions.isEntering(node.parent?.id) ? performance.now() : null,
+  );
+  if (!ctx) return null;
+
+  const { data } = node;
+  const indent = Number.parseFloat(`${style.paddingLeft || 0}`);
+  const isLoading = ctx.loadingIds.has(data.id);
+  const entering =
+    enteredAt !== null && performance.now() - enteredAt < ENTER_WINDOW_MS * 2;
+  // Siblings come in one after another, a few milliseconds apart.
+  const rowStyle = entering
+    ? { ...style, animationDelay: `${Math.min(node.childIndex, 8) * 18}ms` }
+    : style;
+
+  if (data.isLoadingPlaceholder) {
+    const width = data.id.endsWith("-1")
+      ? "74%"
+      : data.id.endsWith("-2")
+        ? "58%"
+        : "66%";
+    return (
+      <div
+        style={rowStyle}
+        id={data.id}
+        className={clsx(styles.node, styles.skeletonRow, {
+          [styles.rowEnter]: entering,
+        })}
+      >
+        <IndentLines indent={indent} />
+        <span className={styles.skeletonTrack}>
+          <span className={styles.skeletonBar} style={{ width }} />
+        </span>
+      </div>
+    );
+  }
+
+  if (data.isLoadMore) {
+    return (
+      <LoadMoreRow
+        node={node}
+        style={rowStyle}
+        indent={indent}
+        isLoading={isLoading}
+        onLoadMore={ctx.actions.loadMore}
+      />
+    );
+  }
+
+  // A skill's row has its proposal's id, so it highlights when that
+  // temporary node is the one open.
+  const highlightable =
+    !data.category || !!(data as any).highlightWhenActive;
+  const isActiveNode = data.nodeId === ctx.activeNodeId && highlightable;
+  const isPulsing =
+    !!ctx.pulse &&
+    data.nodeId === ctx.pulse.nodeId &&
+    !isProposalRow(data) &&
+    highlightable;
+  const count = ctx.specializationNumsUnder[data.id];
+  const onetCount = ctx.specializationNumsUnder[`${data.id}-extra`];
+  const alternatives = data.actionAlternatives || [];
+
+  return (
+    <div
+      // A new pulse restarts its animation.
+      key={isPulsing ? `pulse-${ctx.pulse!.key}` : "row"}
+      ref={dragHandle}
+      style={rowStyle}
+      id={data.id}
+      className={clsx(styles.node, styles.treeNode, node.state, {
+        [styles.activeNode]: isActiveNode,
+        [styles.withCopyButton]: ctx.showCopyButton,
+        [styles.pulse]: isPulsing,
+        [styles.rowEnter]: entering,
+      })}
+      onPointerEnter={
+        node.isInternal ? () => ctx.actions.hoverStart(node) : undefined
+      }
+      onPointerLeave={node.isInternal ? ctx.actions.hoverEnd : undefined}
+    >
+      <IndentLines indent={indent} />
+      <div
+        className={clsx(styles.arrowHitbox, {
+          [styles.clickableArrow]: node.isInternal,
+        })}
+        onClick={(e) => {
+          if (node.isInternal) {
+            e.stopPropagation();
+            ctx.actions.toggle(node);
+          }
+        }}
+      >
+        <FolderArrow node={node} isLoading={isLoading} />
+      </div>
+      <div className={styles.labelContainer}>
+        <span
+          className={clsx(styles.text, {
+            [styles.categoryText]: data.category,
+          })}
+        >
+          {node.isEditing ? (
+            <Input node={node} inputRef={inputRef} />
+          ) : (
+            <span
+              className={clsx(styles.nodeLabel, {
+                [styles.mutedLabel]: data.task || data.comments,
+                [styles.skillLabel]:
+                  data.skillRow || !!data.name?.startsWith("(AI skill)"),
+                [styles.categoryLabel]: data.category,
+                [styles.onetLabel]: !data.category && !!data.oNetTask,
+              })}
+            >
+              <span className={styles.nodeTitle}>{data.name}</span>
+              {!data.category &&
+                !isProposalRow(data) &&
+                ctx.nodesWithComments.has(data.nodeId) && (
+                  <Tooltip title="You have unread comments" arrow>
+                    <ChatIcon className={styles.commentIcon} />
+                  </Tooltip>
+                )}
+              {count > 0 && (
+                <Tooltip
+                  title={`Total number of ${data.name.toLowerCase() === "act" ? "activities" : "entities"} under this sub-ontology`}
+                  arrow
+                >
+                  <span className={styles.countBadge}>{count}</span>
+                </Tooltip>
+              )}
+              {onetCount > 0 && (
+                <Tooltip
+                  title="Total number of O*Net tasks under this sub-ontology"
+                  arrow
+                >
+                  <span className={styles.countBadge}>{onetCount}</span>
+                </Tooltip>
+              )}
+              {alternatives.length > 0 && (
+                <>
+                  <span className={styles.alternativesLabel}>
+                    Alternatives:
+                  </span>
+                  <span className={styles.alternativesText}>
+                    {alternatives.join(", ")}
+                  </span>
+                </>
+              )}
+              {ctx.showCopyButton && !isProposalRow(data) && (
+                <CopyTitleButton
+                  text={data.name}
+                  className={COPY_BUTTON_CLASS}
+                  sx={{ ml: 0.75, verticalAlign: "middle" }}
+                />
+              )}
+            </span>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function LoadMoreRow({
+  node,
+  style,
+  indent,
+  isLoading,
+  onLoadMore,
+}: {
+  node: Row;
+  style: React.CSSProperties;
+  indent: number;
+  isLoading: boolean;
+  onLoadMore: (treeId: string) => void;
+}) {
+  return (
+    <Tooltip
+      title={node.data.name}
+      arrow
+      placement="top"
+      slotProps={{
+        popper: {
+          sx: {
+            "& .MuiTooltip-tooltip": {
+              backgroundColor: (theme) =>
+                theme.palette.mode === "dark" ? "#424242" : "#616161",
+              color: "#fff",
+              fontSize: "0.875rem",
+              fontWeight: 500,
+              borderRadius: "8px",
+              padding: "8px 12px",
+              boxShadow: "0 4px 14px rgba(0,0,0,0.15)",
+            },
+            "& .MuiTooltip-arrow": {
+              color: (theme) =>
+                theme.palette.mode === "dark" ? "#424242" : "#616161",
+            },
+          },
+        },
+      }}
+    >
+      <Box
+        style={style}
+        className={clsx(styles.node, styles.loadMoreNode)}
+        id={node.data.id}
+        onClick={() => !isLoading && onLoadMore(node.data.id)}
+        sx={{
+          cursor: isLoading ? "default" : "pointer",
+          transition: "background-color 0.2s ease",
+          borderRadius: "8px",
+          minHeight: "24px",
+          px: 0.75,
+          userSelect: "none",
+          borderLeft: "2px solid transparent",
+          "&:hover": {
+            backgroundColor: isLoading
+              ? "transparent"
+              : "rgba(255, 165, 0, 0.08)",
+          },
+          "&:active": {
+            backgroundColor: isLoading
+              ? "transparent"
+              : "rgba(255, 165, 0, 0.12)",
+          },
+        }}
+      >
+        <IndentLines indent={indent} />
+        <FolderArrow node={node} />
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            color: isLoading
+              ? "rgba(255, 165, 0, 0.45)"
+              : "rgba(255, 165, 0, 0.7)",
+            fontSize: "16px",
+            fontWeight: 700,
+            transition: "all 0.2s ease-in-out",
+            ".loadMoreNode:hover &": {
+              color: isLoading ? "rgba(255, 165, 0, 0.45)" : "#ff9800",
+            },
+          }}
+        >
+          {isLoading ? (
+            <Box
+              sx={{
+                width: "16px",
+                height: "16px",
+                border: "2px solid rgba(255, 165, 0, 0.3)",
+                borderTop: "2px solid rgba(255, 165, 0, 0.8)",
+                borderRadius: "50%",
+                animation: "spin 1s linear infinite",
+                "@keyframes spin": {
+                  "0%": { transform: "rotate(0deg)" },
+                  "100%": { transform: "rotate(360deg)" },
+                },
+              }}
+            />
+          ) : (
+            "•••"
+          )}
+        </Box>
+      </Box>
+    </Tooltip>
+  );
+}
 
 function Input({
   node,
@@ -1743,18 +2145,28 @@ function Input({
   );
 }
 
-function FolderArrow({ node }: { node: NodeApi<PaginatedTreeData> }) {
+/** The row's chevron. It turns, rather than being swapped, as the row opens:
+ * at once on the click, before the children have loaded. */
+function FolderArrow({
+  node,
+  isLoading = false,
+}: {
+  node: NodeApi<PaginatedTreeData>;
+  isLoading?: boolean;
+}) {
   const hasChildren = node.isInternal && (node.children || []).length > 0;
-  const hasUnresolvedChildren = (node.data as any).hasUnresolvedChildren;
+  const expandable =
+    node.isInternal && (hasChildren || !!node.data.hasUnresolvedChildren);
 
   return (
     <span className={styles.arrow}>
-      {node.isInternal && (hasChildren || hasUnresolvedChildren) ? (
-        node.isOpen && hasChildren ? (
-          <KeyboardArrowDownIcon sx={{ fontSize: "1.1rem" }} />
-        ) : (
-          <KeyboardArrowRightIcon sx={{ fontSize: "1.1rem" }} />
-        )
+      {expandable ? (
+        <KeyboardArrowRightIcon
+          fontSize="inherit"
+          className={clsx(styles.chevron, {
+            [styles.chevronOpen]: node.isOpen && (hasChildren || isLoading),
+          })}
+        />
       ) : null}
     </span>
   );

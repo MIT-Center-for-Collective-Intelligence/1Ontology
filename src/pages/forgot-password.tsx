@@ -203,9 +203,9 @@ const ForgotPage: NextPageWithLayout = () => {
               mb: 3,
               textAlign: "left",
               borderRadius: "18px",
-              border: "1px solid rgba(255, 184, 77, 0.35)",
+              border: "1px solid rgba(74, 222, 128, 0.45)",
               background:
-                "linear-gradient(135deg, rgba(255, 140, 0, 0.14), rgba(255, 255, 255, 0.05))",
+                "linear-gradient(135deg, rgba(34, 197, 94, 0.22), rgba(34, 197, 94, 0.08))",
               backdropFilter: "blur(10px)",
               boxShadow:
                 "0 18px 45px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.08)",

@@ -108,6 +108,8 @@
 .tree {
     border-radius: 10px;
     background: var(--tree-surface, transparent);
+    /* Scrolling to the end of the outline does not scroll the page under it. */
+    overscroll-behavior: contain;
     scrollbar-width: none;
     /* Firefox */
     -ms-overflow-style: none;
@@ -320,6 +322,123 @@
     font-size: 18px;
     color: #8896a8;
     flex-shrink: 0;
+}
+
+/* The chevron turns as its row opens and closes. */
+.chevron {
+    transition: transform 160ms cubic-bezier(0.2, 0, 0, 1), color 120ms ease;
+}
+
+.chevronOpen {
+    transform: rotate(90deg);
+}
+
+.clickableArrow:hover .chevron {
+    color: var(--tree-primary-text, #1f2937);
+}
+
+/* Rows that come in with an expansion fade and slide in, one after another
+   (the row sets its own animation-delay). */
+.rowEnter {
+    animation: outlineRowEnter 180ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@keyframes outlineRowEnter {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+/* A row asked to draw attention to itself. */
+.pulse {
+    animation: outlineRowPulse 900ms ease-out 2;
+}
+
+@keyframes outlineRowPulse {
+    0% {
+        box-shadow: inset 0 0 0 2px rgba(255, 138, 31, 0.95),
+            inset 0 0 0 999px rgba(255, 138, 31, 0.18);
+    }
+
+    100% {
+        box-shadow: inset 0 0 0 2px rgba(255, 138, 31, 0),
+            inset 0 0 0 999px rgba(255, 138, 31, 0);
+    }
+}
+
+/* Placeholder rows while a row's children load. */
+.skeletonRow {
+    gap: 8px;
+    padding: 0 6px;
+    border-left: 2px solid transparent;
+    cursor: default;
+}
+
+.skeletonTrack {
+    flex: 1;
+    min-width: 0;
+    padding-right: 8px;
+    padding-left: 20px;
+}
+
+.skeletonBar {
+    display: block;
+    height: 12px;
+    border-radius: 6px;
+    background: linear-gradient(90deg,
+            var(--tree-skeleton-bg, rgba(0, 0, 0, 0.08)) 30%,
+            var(--tree-skeleton-shine, rgba(0, 0, 0, 0.13)) 50%,
+            var(--tree-skeleton-bg, rgba(0, 0, 0, 0.08)) 70%);
+    background-size: 300% 100%;
+    animation: outlineShimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes outlineShimmer {
+    from {
+        background-position: 100% 0;
+    }
+
+    to {
+        background-position: 0 0;
+    }
+}
+
+/* The keyboard focus, shown only while the keyboard is in use: a click
+   clears data-keyboard, a key press sets it. */
+.treeContainer[data-keyboard] .node:global(.isFocused) {
+    box-shadow: inset 0 0 0 1.5px var(--tree-focus-ring, rgba(25, 118, 210, 0.65));
+}
+
+/* The copy button shows on the hovered row and on the open one. */
+.withCopyButton :global(.outline-copy-button) {
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+
+.withCopyButton:hover :global(.outline-copy-button),
+.withCopyButton.activeNode :global(.outline-copy-button),
+.withCopyButton :global(.outline-copy-button):focus-visible {
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .chevron,
+    .treeNode {
+        transition: none;
+    }
+
+    .rowEnter,
+    .pulse,
+    .skeletonBar {
+        animation: none;
+    }
 }
 
 .buttonRow {

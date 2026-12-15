@@ -192,6 +192,21 @@ export const tokenize = (str: string) => {
   return tokens;
 };
 
+/** A node and its children's documents, as its outline row shows them. */
+type OutlineChildren = { full: INode; childDocs: Record<string, INode> };
+
+/** How long children read ahead for an outline row are kept. */
+const OUTLINE_PREFETCH_TTL_MS = 60_000;
+
+/** The node without its unclassified collection's children, which can be
+ * tens of thousands: the outline never lists them. */
+const withoutUnclassifiedBucket = (node: INode): INode => ({
+  ...node,
+  specializations: (node.specializations || []).map((c) =>
+    c.collectionName === "unclassified" ? { ...c, nodes: [] } : c,
+  ),
+});
+
 const PUBLIC_VIEWER_USER: any = {
   userId: "",
   uname: "",
@@ -538,16 +553,65 @@ const Ontology = ({
     }
   }, [appName, currentVisibleNode, db]);
 
+  // A node's children, read when its outline row is opened, or ahead of that
+  // when the pointer or keyboard focus rests on the row: opening it then shows
+  // them at once. A read ahead is kept for OUTLINE_PREFETCH_TTL_MS.
+  const outlineChildrenRef = useRef(
+    new Map<string, { at: number; read: Promise<OutlineChildren | null> }>(),
+  );
+  useEffect(() => {
+    outlineChildrenRef.current.clear();
+  }, [appName]);
+
+  const readOutlineChildren = useCallback(
+    (nodeId: string): Promise<OutlineChildren | null> => {
+      const cache = outlineChildrenRef.current;
+      const hit = cache.get(nodeId);
+      if (hit && Date.now() - hit.at < OUTLINE_PREFETCH_TTL_MS) return hit.read;
+      const read = (async (): Promise<OutlineChildren | null> => {
+        const full = await fetchSingleNode(db, nodeId, appName);
+        if (!full) return null;
+        // Unclassified buckets omit most children from stored specializations;
+        // never try to materialize tens of thousands of outline rows.
+        if (full.unclassified) return { full, childDocs: {} };
+        const childDocs = await batchGetNodesByIds(
+          db,
+          collectSpecializationChildIds(withoutUnclassifiedBucket(full)),
+          appName,
+        );
+        return { full, childDocs };
+      })();
+      cache.set(nodeId, { at: Date.now(), read });
+      // A failed read is not kept, so the next open tries again.
+      read.catch(() => {
+        if (cache.get(nodeId)?.read === read) cache.delete(nodeId);
+      });
+      return read;
+    },
+    [db, appName],
+  );
+
+  const prefetchOutlineChildren = useCallback(
+    (d: TreeData) => {
+      if (!d.outlineSpineOnly && !d.outlineLoadChildren) return;
+      void readOutlineChildren(d.nodeId);
+    },
+    [readOutlineChildren],
+  );
+
   const handleOutlineNodeOpen = useCallback(
     async (apiNode: { data: TreeData }) => {
       const d = apiNode.data;
       if (!d.outlineSpineOnly && !d.outlineLoadChildren) {
         return;
       }
-      const full = await fetchSingleNode(db, d.nodeId, appName);
-      if (!full) {
+      const loaded = await readOutlineChildren(d.nodeId);
+      // Used once: a later read of this node gets it fresh.
+      outlineChildrenRef.current.delete(d.nodeId);
+      if (!loaded) {
         return;
       }
+      const { full, childDocs } = loaded;
       // Unclassified buckets omit most children from stored specializations;
       // never try to materialize tens of thousands of outline rows.
       if (full.unclassified) {
@@ -563,33 +627,18 @@ const Ontology = ({
       }
       // Expand without enumerating the unclassified collection; path injection
       // already placed the focused child there when needed.
-      const withoutUnclassifiedBucket: INode = {
-        ...full,
-        specializations: (full.specializations || []).map((c) =>
-          c.collectionName === "unclassified" ? { ...c, nodes: [] } : c,
-        ),
-      };
-      const childIds = collectSpecializationChildIds(withoutUnclassifiedBucket);
-      if (currentVisibleNode?.id && !childIds.includes(currentVisibleNode.id)) {
-        childIds.push(currentVisibleNode.id);
-      }
-      const childDocs = await batchGetNodesByIds(db, childIds, appName);
+      const parent = withoutUnclassifiedBucket(full);
       const merged: Record<string, INode> = { ...childDocs, [full.id]: full };
       setCurrentNodeTreeData((prev) => {
         const next = d.outlineSpineOnly
-          ? replaceSpineWithOneLevel(
-              prev,
-              d.id,
-              withoutUnclassifiedBucket,
-              merged,
-            )
-          : replaceWithOneLevel(prev, d.id, withoutUnclassifiedBucket, merged);
+          ? replaceSpineWithOneLevel(prev, d.id, parent, merged)
+          : replaceWithOneLevel(prev, d.id, parent, merged);
         return currentVisibleNode
           ? filterTreeForTargetNode(next, currentVisibleNode.id)
           : next;
       });
     },
-    [appName, currentVisibleNode, db],
+    [currentVisibleNode, readOutlineChildren],
   );
 
   const dynamicUnsubscribeRef = useRef<Map<string, () => void>>(new Map()); // Stores unsubscribe functions for each dynamically added node
@@ -2513,6 +2562,7 @@ const Ontology = ({
                     specializationNumsUnder={specializationNumsUnder}
                     nodesWithComments={nodesWithComments}
                     onOutlineNodeOpen={handleOutlineNodeOpen}
+                    onOutlineNodePrefetch={prefetchOutlineChildren}
                   />
                 )}
               </>
@@ -3049,6 +3099,7 @@ const Ontology = ({
                       onExpandEllipsis={handleExpandEllipsis}
                       nodesWithComments={nodesWithComments}
                       onOutlineNodeOpen={handleOutlineNodeOpen}
+                      onOutlineNodePrefetch={prefetchOutlineChildren}
                     />
                   )}
                 </Box>
