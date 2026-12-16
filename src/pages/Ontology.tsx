@@ -61,7 +61,6 @@ import {
   Box,
   Button,
   CircularProgress,
-  Divider,
   FormControl,
   IconButton,
   InputLabel,
@@ -69,8 +68,6 @@ import {
   MenuItem,
   Select,
   Switch,
-  Tab,
-  Tabs,
   TextField,
   Typography,
   useMediaQuery,
@@ -111,7 +108,7 @@ import {
   TreeViewNode,
   TreeVisual,
 } from "@components/types/INode";
-import { TabPanel, a11yProps } from "@components/lib/utils/TabPanel";
+import { TabPanel } from "@components/lib/utils/TabPanel";
 
 import useConfirmDialog from "@components/lib/hooks/useConfirmDialog";
 import withAuthUser from "@components/components/hoc/withAuthUser";
@@ -141,6 +138,7 @@ import { MemoizedToolbarSidebar } from "@components/components/Sidebar/ToolbarSi
 import { NodeChange } from "@components/types/INode";
 import GuidLines from "@components/components/Guidelines/GuideLines";
 import SearchSideBar from "@components/components/SearchSideBar/SearchSideBar";
+import OutlineGraphTabs from "@components/components/OntologyComponents/OutlineGraphTabs";
 import OutlineView from "@components/components/OntologyComponents/OutlineView";
 import { TreeApi } from "react-arborist";
 import { capitalizeFirstLetter } from "@components/lib/utils/string.utils";
@@ -315,6 +313,13 @@ const Ontology = ({
     null,
   );
   const [isLoadingOutline, setIsLoadingOutline] = useState<boolean>(true);
+  // The node being read before the page can open it, if any.
+  const [openingNodeId, setOpeningNodeId] = useState<string | null>(null);
+  // The node whose outline was last loaded, or failed to load.
+  const [outlineSettledId, setOutlineSettledId] = useState<string | null>(null);
+  // The node the outline is wanted for now: a load that ends after the page
+  // moved on is dropped, so it can't replace the newer node's outline.
+  const outlineWantedIdRef = useRef<string | null>(null);
   const [isLoadingNodeDetails, setIsLoadingNodeDetails] = useState(false);
   const [navigationError, setNavigationError] = useState<{
     type: "not-found" | "wrong-app";
@@ -461,17 +466,22 @@ const Ontology = ({
     if (hasInstantUpdateRef.current) {
       return;
     }
+    outlineWantedIdRef.current = currentVisibleNode?.id ?? null;
     if (!currentVisibleNode?.id || currentVisibleNode.appName !== appName) {
       setCurrentNodeTreeData([]);
       setPathOutlineMessage(null);
       setIsLoadingOutline(false);
+      setOutlineSettledId(currentVisibleNode?.id ?? null);
       return;
     }
     if ((currentVisibleNode as any)._isMinimal) {
+      // Its outline loads once the full node is read.
+      setIsLoadingOutline(false);
       return;
     }
     setIsLoadingOutline(true);
     const focused = currentVisibleNode;
+    const isStale = () => outlineWantedIdRef.current !== focused.id;
     /*     if (!focused.pathIds?.length && !focused.primaryParentId) {
       setPathOutlineMessage("No root path found");
     } else {
@@ -481,6 +491,7 @@ const Ontology = ({
       const { pathIds } = await resolvePathIds(focused, (id) =>
         fetchSingleNode(db, id, appName),
       );
+      if (isStale()) return;
       if (pathIds.length === 0) {
         setCurrentNodeTreeData([]);
         return;
@@ -539,19 +550,35 @@ const Ontology = ({
           } as TreeData;
         });
 
-      // An instant tree update may have landed while we were fetching
-      if (hasInstantUpdateRef.current) {
+      // An instant tree update may have landed while we were fetching, or
+      // the page may have moved on to another node.
+      if (hasInstantUpdateRef.current || isStale()) {
         return;
       }
       const tree = [...pathTree, ...otherRoots];
       const filtered = filterTreeForTargetNode(tree, focused.id);
       setCurrentNodeTreeData((prev) => mergePreservedSubtrees(filtered, prev));
     } catch {
-      setCurrentNodeTreeData([]);
+      if (!isStale()) setCurrentNodeTreeData([]);
     } finally {
-      setIsLoadingOutline(false);
+      if (!isStale()) {
+        setIsLoadingOutline(false);
+        setOutlineSettledId(focused.id);
+      }
     }
   }, [appName, currentVisibleNode, db]);
+
+  // The node the outline is on its way to: one the page is still reading, or
+  // the open one until its outline loads. Null when there is nothing to wait
+  // for.
+  const outlinePendingNodeId =
+    openingNodeId && openingNodeId !== currentVisibleNode?.id
+      ? openingNodeId
+      : currentVisibleNode?.id &&
+          currentVisibleNode.id !== outlineSettledId &&
+          !navigationError
+        ? currentVisibleNode.id
+        : null;
 
   // A node's children, read when its outline row is opened, or ahead of that
   // when the pointer or keyboard focus rests on the row: opening it then shows
@@ -1922,7 +1949,13 @@ const Ontology = ({
       let errorType: "not-found" | "wrong-app" | null = null;
 
       if (!node) {
-        node = await fetchSingleNode(db, nodeId, appName);
+        setOpeningNodeId(nodeId);
+        try {
+          node = await fetchSingleNode(db, nodeId, appName);
+        } finally {
+          // A later navigation may be waiting on its own node by now.
+          setOpeningNodeId((prev) => (prev === nodeId ? null : prev));
+        }
         errorType = "not-found"; // set error type
       } else {
         // Validate if cached node belongs to this app
@@ -2563,6 +2596,7 @@ const Ontology = ({
                     nodesWithComments={nodesWithComments}
                     onOutlineNodeOpen={handleOutlineNodeOpen}
                     onOutlineNodePrefetch={prefetchOutlineChildren}
+                    pendingNodeId={outlinePendingNodeId}
                   />
                 )}
               </>
@@ -2672,7 +2706,11 @@ const Ontology = ({
                 theme.palette.mode === "dark" ? "#303134" : "white",
               borderTopRightRadius: "25px",
               borderBottomRightRadius: "25px",
-              borderStyle: "none solid none none",
+              borderRight: `1px solid ${
+                theme.palette.mode === "dark"
+                  ? "rgba(255, 255, 255, 0.16)"
+                  : "rgba(15, 23, 42, 0.14)"
+              }`,
             }}
           >
             <Box
@@ -2905,135 +2943,7 @@ const Ontology = ({
                 isExperimentalSearch={isExperimentalSearch}
                 publicMode={publicMode}
               />{" "}
-              <Divider sx={{ borderBottomWidth: 1.5, borderColor: "gray" }} />
-              <Tabs
-                value={viewValue}
-                onChange={handleViewChange}
-                sx={{
-                  width: "100%",
-                  minHeight: "50px",
-                  height: "50px",
-                  p: 0.25,
-                  borderRadius: "999px",
-                  display: "flex",
-                  alignItems: "center",
-
-                  borderColor: (theme) =>
-                    theme.palette.mode === "dark"
-                      ? "rgba(255, 255, 255, 0.16)"
-                      : "rgba(15, 23, 42, 0.12)",
-                  "& .MuiTabs-indicator": {
-                    display: "none",
-                  },
-                  "& .MuiTabs-scroller": {
-                    display: "flex",
-                    alignItems: "center",
-                    width: "100%",
-                  },
-                  "& .MuiTabs-flexContainer": {
-                    gap: "6px",
-                    alignItems: "center",
-                    width: "100%",
-                  },
-                  "& .MuiTab-root": {
-                    top: "1px",
-                  },
-                  px: "8px",
-                }}
-              >
-                <Tab
-                  label="Outline"
-                  {...a11yProps(0)}
-                  sx={{
-                    flex: 1,
-                    minWidth: 0,
-                    maxWidth: "none",
-                    minHeight: "38px",
-                    height: "38px",
-                    p: 0,
-                    textTransform: "none",
-                    fontSize: "15px",
-                    fontWeight: 700,
-                    lineHeight: 1,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: (theme) =>
-                      theme.palette.mode === "dark" ? "#9fb0c6" : "#475569",
-                    borderRadius: "999px",
-                    border: "2px solid",
-                    borderColor: "transparent",
-                    backgroundColor: (theme) =>
-                      theme.palette.mode === "dark"
-                        ? "rgba(148, 163, 184, 0.06)"
-                        : "rgba(255, 255, 255, 0.5)",
-                    transition: "all 150ms ease",
-                    "&:hover": {
-                      backgroundColor: (theme) =>
-                        theme.palette.mode === "dark"
-                          ? "rgba(148, 163, 184, 0.14)"
-                          : "rgba(255, 255, 255, 0.8)",
-                    },
-                    "&.Mui-selected": {
-                      color: "#ffffff",
-                      borderColor: (theme) =>
-                        theme.palette.mode === "dark" ? "#ff9b3d" : "#f97316",
-                      background: (theme) =>
-                        theme.palette.mode === "dark"
-                          ? "linear-gradient(180deg, #ffb15c 0%, #ff8a1f 100%)"
-                          : "linear-gradient(180deg, #fb923c 0%, #ea580c 100%)",
-                      boxShadow:
-                        "0 4px 12px rgba(249, 115, 22, 0.38), inset 0 1px 0 rgba(255,255,255,0.28)",
-                    },
-                  }}
-                />
-                <Tab
-                  label="Graph"
-                  {...a11yProps(1)}
-                  sx={{
-                    flex: 1,
-                    minWidth: 0,
-                    maxWidth: "none",
-                    minHeight: "38px",
-                    height: "38px",
-                    p: 0,
-                    textTransform: "none",
-                    fontSize: "15px",
-                    fontWeight: 700,
-                    lineHeight: 1,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    color: (theme) =>
-                      theme.palette.mode === "dark" ? "#9fb0c6" : "#475569",
-                    borderRadius: "999px",
-                    border: "2px solid",
-                    borderColor: "transparent",
-                    backgroundColor: (theme) =>
-                      theme.palette.mode === "dark"
-                        ? "rgba(148, 163, 184, 0.06)"
-                        : "rgba(255, 255, 255, 0.5)",
-                    transition: "all 150ms ease",
-                    "&:hover": {
-                      backgroundColor: (theme) =>
-                        theme.palette.mode === "dark"
-                          ? "rgba(148, 163, 184, 0.14)"
-                          : "rgba(255, 255, 255, 0.8)",
-                    },
-                    "&.Mui-selected": {
-                      color: "#ffffff",
-                      borderColor: (theme) =>
-                        theme.palette.mode === "dark" ? "#ff9b3d" : "#f97316",
-                      background: (theme) =>
-                        theme.palette.mode === "dark"
-                          ? "linear-gradient(180deg, #ffb15c 0%, #ff8a1f 100%)"
-                          : "linear-gradient(180deg, #fb923c 0%, #ea580c 100%)",
-                      boxShadow:
-                        "0 4px 12px rgba(249, 115, 22, 0.38), inset 0 1px 0 rgba(255,255,255,0.28)",
-                    },
-                  }}
-                />
-              </Tabs>
+              <OutlineGraphTabs value={viewValue} onChange={handleViewChange} />
             </Box>
 
             <Box
@@ -3100,6 +3010,7 @@ const Ontology = ({
                       nodesWithComments={nodesWithComments}
                       onOutlineNodeOpen={handleOutlineNodeOpen}
                       onOutlineNodePrefetch={prefetchOutlineChildren}
+                      pendingNodeId={outlinePendingNodeId}
                     />
                   )}
                 </Box>
@@ -3112,6 +3023,8 @@ const Ontology = ({
                   onOpenNodeDagre={onOpenNodeDagre}
                   currentVisibleNode={currentVisibleNode}
                   oNetTaskColor={ONET_COLOR}
+                  maxLabelChars={28}
+                  maxFitScale={1}
                 />
               </TabPanel>
             </Box>

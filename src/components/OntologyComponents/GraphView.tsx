@@ -1,9 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import * as d3 from "d3";
 import dagreD3 from "dagre-d3";
+import { Box, IconButton, Tooltip, useTheme } from "@mui/material";
+import AddRoundedIcon from "@mui/icons-material/AddRounded";
+import RemoveRoundedIcon from "@mui/icons-material/RemoveRounded";
+import FitScreenRoundedIcon from "@mui/icons-material/FitScreenRounded";
+import MyLocationRoundedIcon from "@mui/icons-material/MyLocationRounded";
 import { TreeData } from "@components/types/INode";
 import {
   ONET_ACTIVE_FILL,
+  ONET_COLOR,
   ONET_TEXT_COLOR,
 } from "@components/lib/CONSTANTS";
 
@@ -21,7 +32,7 @@ type GraphViewProps = {
   currentVisibleNode: { id?: string } | null;
   /** When set, labels wrap onto new lines after about this many characters. */
   maxLabelChars?: number;
-  /** SVG height; defaults to 1000px. Pass "100%" to fill the parent. */
+  /** Height of the graph; fills the parent by default. */
   height?: number | string;
   /** When set, the initial fit-to-screen zoom never goes above this scale. */
   maxFitScale?: number;
@@ -58,18 +69,81 @@ const wrapLabel = (text: string, maxChars: number): string => {
   return lines.join("\n");
 };
 
-const SVG_HEIGHT = 1000;
-const NODE_RADIUS = 25;
-const ACTIVE_NODE_FILL = "#87D37C";
-const CATEGORY_NODE_FILL = "#ffbe48";
-const DEFAULT_NODE_FILL = "white";
-const DEFAULT_STROKE = "black";
-const ACTIVE_STROKE = "white";
-const EDGE_COLOR = "orange";
-const INDICATOR_BG = "#1f2937";
-const INDICATOR_BORDER = "#e5e7eb";
-const INDICATOR_TEXT = "#f9fafb";
-const INDICATOR_RADIUS = 9;
+const NODE_RADIUS = 16;
+const LABEL_FONT_PX = 14;
+/** The zoom the graph opens at, and how far the buttons and wheel can go. */
+const OPEN_SCALE = 0.9;
+const SCALE_EXTENT: [number, number] = [0.1, 2.5];
+const ZOOM_STEP = 1.3;
+/** Where a centred node goes across the panel: right of the middle, so the
+ * node it comes from is in view too. */
+const CENTER_X = 0.58;
+const FIT_MARGIN = 24;
+
+type NodeColors = { fill: string; stroke: string; text: string };
+type GraphPalette = {
+  surface: string;
+  node: NodeColors;
+  category: NodeColors;
+  active: NodeColors;
+  onet: NodeColors;
+  onetActive: NodeColors;
+  edge: string;
+  pathEdge: string;
+  countFill: string;
+  countText: string;
+  controlFill: string;
+  controlBorder: string;
+};
+
+/** The graph's colors follow the outline's: orange collections and O*NET
+ * tasks, and the open node green with a light border. */
+const PALETTES: { dark: GraphPalette; light: GraphPalette } = {
+  dark: {
+    surface: "#2f3136",
+    node: {
+      fill: "#3d4048",
+      stroke: "rgba(255, 255, 255, 0.14)",
+      text: "#eef0f4",
+    },
+    category: {
+      fill: "#3b342a",
+      stroke: "rgba(245, 167, 66, 0.5)",
+      text: "#f5a742",
+    },
+    active: {
+      fill: "#2f5b3a",
+      stroke: "rgba(255, 255, 255, 0.8)",
+      text: "#ffffff",
+    },
+    onet: { fill: "#3d4048", stroke: ONET_COLOR, text: "#ff9a57" },
+    onetActive: { fill: "#54331c", stroke: ONET_COLOR, text: "#ffd2b0" },
+    edge: "rgba(160, 174, 192, 0.45)",
+    pathEdge: "#f5a742",
+    countFill: "#565b66",
+    countText: "#ffffff",
+    controlFill: "#3d4048",
+    controlBorder: "rgba(255, 255, 255, 0.14)",
+  },
+  light: {
+    surface: "#eef2f7",
+    node: { fill: "#ffffff", stroke: "#c5cfdb", text: "#1f2937" },
+    category: { fill: "#fff4e0", stroke: "#eab061", text: "#9a5206" },
+    active: { fill: "#d3eed7", stroke: "#4caf50", text: "#14361b" },
+    onet: { fill: "#ffffff", stroke: ONET_COLOR, text: ONET_TEXT_COLOR },
+    onetActive: {
+      fill: ONET_ACTIVE_FILL,
+      stroke: ONET_COLOR,
+      text: ONET_TEXT_COLOR,
+    },
+    edge: "#aab6c5",
+    pathEdge: "#e9821c",
+    countFill: "#64748b",
+    countText: "#ffffff",
+    controlFill: "#ffffff",
+    controlBorder: "#c5cfdb",
+  },
+};
 
 const GraphView = ({
   treeData,
@@ -78,18 +152,21 @@ const GraphView = ({
   onOpenNodeDagre,
   currentVisibleNode,
   maxLabelChars,
-  height = SVG_HEIGHT,
+  height = "100%",
   maxFitScale,
   oNetTaskColor,
 }: GraphViewProps) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const theme = useTheme();
+  const palette = PALETTES[theme.palette.mode === "dark" ? "dark" : "light"];
   const [graph, setGraph] = useState<any>(null);
-  const [zoomState, setZoomState] = useState<GraphZoomState>({
+  // Kept across redraws. A ref, so moving the graph does not re-render it.
+  const zoomStateRef = useRef<GraphZoomState>({
     translateX: 0,
     translateY: 0,
     scale: 0,
   });
-  const zoomStateRef = useRef(zoomState);
+  const zoomRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
 
   const hasInitializedRef = useRef(false);
   const lastVisibleNodeIdRef = useRef<string | null>(null);
@@ -104,7 +181,6 @@ const GraphView = ({
 
   const updateZoomState = useCallback((nextZoomState: GraphZoomState) => {
     zoomStateRef.current = nextZoomState;
-    setZoomState(nextZoomState);
   }, []);
 
   /** O*NET tasks get an orange border and text, not a colored fill. */
@@ -114,40 +190,34 @@ const GraphView = ({
     [oNetTaskColor],
   );
 
-  const getNodeFill = useCallback(
-    (node: TreeData, nodeId: string): string => {
-      // Program green leaves dark-orange text only 1.6:1; the active O*NET
-      // task gets a pale orange fill instead.
-      if (currentVisibleNode?.id === nodeId) {
-        return isONetNode(node) ? ONET_ACTIVE_FILL : ACTIVE_NODE_FILL;
-      }
-      return node.category ? CATEGORY_NODE_FILL : DEFAULT_NODE_FILL;
+  const getNodeColors = useCallback(
+    (node: TreeData, nodeId: string): NodeColors => {
+      const active = !node.category && currentVisibleNode?.id === nodeId;
+      // Green behind O*NET's orange text is hard to read; an open O*NET task
+      // gets an orange tint instead.
+      if (isONetNode(node)) return active ? palette.onetActive : palette.onet;
+      if (active) return palette.active;
+      return node.category ? palette.category : palette.node;
     },
-    [currentVisibleNode?.id, isONetNode],
+    [currentVisibleNode?.id, isONetNode, palette],
   );
 
-  /** O*NET tasks get bold dark-orange text, on white or the active fill. */
   const getLabelStyle = useCallback(
-    (node: TreeData): string =>
-      isONetNode(node)
-        ? `fill: ${ONET_TEXT_COLOR}; font-weight: 700; cursor: pointer;`
-        : "fill: black; cursor: pointer;",
-    [isONetNode],
+    (node: TreeData, nodeId: string): string => {
+      const { text } = getNodeColors(node, nodeId);
+      const strong = node.category || currentVisibleNode?.id === nodeId;
+      return `fill: ${text}; font-size: ${LABEL_FONT_PX}px; font-weight: ${strong ? 600 : 400}; cursor: pointer;`;
+    },
+    [currentVisibleNode?.id, getNodeColors],
   );
 
   const getNodeStyle = useCallback(
     (node: TreeData, nodeId: string): string => {
-      const onet = isONetNode(node);
-      const active = currentVisibleNode?.id === nodeId;
-      const strokeColor = onet
-        ? oNetTaskColor
-        : active
-          ? ACTIVE_STROKE
-          : DEFAULT_STROKE;
-      const strokeWidth = onet ? (active ? 2.5 : 1.5) : 0.1;
-      return `fill: ${getNodeFill(node, nodeId)}; stroke: ${strokeColor}; stroke-width: ${strokeWidth}px; cursor: pointer;`;
+      const { fill, stroke } = getNodeColors(node, nodeId);
+      const active = !node.category && currentVisibleNode?.id === nodeId;
+      return `fill: ${fill}; stroke: ${stroke}; stroke-width: ${active ? 1.75 : 1}px; cursor: pointer;`;
     },
-    [currentVisibleNode?.id, getNodeFill, isONetNode, oNetTaskColor],
+    [currentVisibleNode?.id, getNodeColors],
   );
 
   const toggleExpandedNode = useCallback(
@@ -170,7 +240,7 @@ const GraphView = ({
       nodePosition: { x: number; y: number },
       scale: number,
     ) => {
-      const translateX = svgWidth / 2 - nodePosition.x * scale;
+      const translateX = svgWidth * CENTER_X - nodePosition.x * scale;
       const translateY = svgHeight / 2.5 - nodePosition.y * scale;
       return { translateX, translateY };
     },
@@ -286,7 +356,7 @@ const GraphView = ({
   // This function is responsible for drawing nodes on a graph based on the provided node data.
   // It takes an node object and a graph object as parameters.
   const onDrawNode = useCallback(
-    function drawNode(node: TreeData, graphRef: any) {
+    function drawNode(node: TreeData, graphRef: any, openPath: Set<string>) {
       // For category nodes, use the id with collection name
       // For regular nodes, use nodeId which is documentId
       const nodeId = getNodeId(node);
@@ -299,7 +369,9 @@ const GraphView = ({
             ? wrapLabel(node.name, maxLabelChars)
             : node.name,
           style: getNodeStyle(node, nodeId),
-          labelStyle: getLabelStyle(node), // Set style for the node label.
+          labelStyle: getLabelStyle(node, nodeId), // Set style for the node label.
+          paddingX: 14,
+          paddingY: 8,
           shape: "rect", // Set the shape to rectangle
           rx: NODE_RADIUS, // Horizontal radius for rounded corners
           ry: NODE_RADIUS, // Vertical radius for rounded corners
@@ -313,15 +385,16 @@ const GraphView = ({
         const children = node.children || [];
         for (let childNode of children) {
           // Recursively call the onDrawNode function for each child-node.
-          drawNode(childNode, graphRef);
+          drawNode(childNode, graphRef, openPath);
 
           const childNodeId = getNodeId(childNode);
+          // The way from the root to the open node stands out from the rest.
+          const onPath = openPath.has(nodeId) && openPath.has(childNodeId);
           // Add an edge between the current node and the child-node  with specified properties.
           graphRef.setEdge(nodeId, childNodeId, {
-            curve: d3.curveBasis, // Use a B-spline curve for the edge.
-            style: `stroke: ${EDGE_COLOR}; stroke-opacity: 1; fill: none;`, // Set style for the edge.
-            arrowheadStyle: `fill: ${EDGE_COLOR}`, // Set style for the arrowhead.
-            minlen: 2, // Set minimum length for the edge.
+            style: `stroke: ${onPath ? palette.pathEdge : palette.edge}; stroke-width: ${onPath ? 2 : 1.25}px; fill: none;`,
+            // The graph reads left to right, so the edges need no arrowheads.
+            arrowhead: "undirected",
           });
         }
       }
@@ -332,6 +405,7 @@ const GraphView = ({
       getNodeStyle,
       getLabelStyle,
       maxLabelChars,
+      palette,
     ],
   );
 
@@ -386,13 +460,14 @@ const GraphView = ({
         if (!isExpanded) {
           const bbox = (nodeSelection.node() as SVGGraphicsElement).getBBox();
           const nodeXPosition = bbox.width / 2;
-          const indicatorText = `${childCount}▸`;
+          const indicatorText = `${childCount}`;
+          const indicatorWidth = 12 + indicatorText.length * 7;
           const indicatorTooltipText = `This ${node.category ? "collection" : "node"} has ${childCount === 1 ? "a" : childCount} specialization${childCount > 1 ? "s" : ""} under it. Click to expand.`;
 
           const indicatorGroup = nodeSelection
             .append("g")
             .attr("class", "child-indicator")
-            .attr("transform", `translate(${nodeXPosition + 14}, 0)`)
+            .attr("transform", `translate(${nodeXPosition + 5 + indicatorWidth / 2}, 0)`)
             .style("pointer-events", "auto")
             .style("cursor", "pointer");
 
@@ -439,19 +514,21 @@ const GraphView = ({
             });
 
           indicatorGroup
-            .append("circle")
-            .attr("r", INDICATOR_RADIUS)
-            .attr("fill", INDICATOR_BG)
-            .attr("stroke", INDICATOR_BORDER)
-            .attr("stroke-width", 1);
+            .append("rect")
+            .attr("x", -indicatorWidth / 2)
+            .attr("y", -9)
+            .attr("width", indicatorWidth)
+            .attr("height", 18)
+            .attr("rx", 9)
+            .attr("fill", palette.countFill);
 
           indicatorGroup
             .append("text")
             .attr("text-anchor", "middle")
             .attr("dy", "0.35em")
-            .attr("fill", INDICATOR_TEXT)
-            .attr("font-size", "10px")
-            .attr("font-weight", "700")
+            .attr("fill", palette.countText)
+            .attr("font-size", "11px")
+            .attr("font-weight", "600")
             .text(indicatorText);
         }
       }
@@ -465,7 +542,28 @@ const GraphView = ({
         addHiddenNodeIndicators(childNode, svgGroup);
       }
     },
-    [expandedNodes, getNodeId, toggleExpandedNode],
+    [expandedNodes, getNodeId, palette, toggleExpandedNode],
+  );
+
+  /** The zoom that shows the whole drawn graph, centred. */
+  const fitTransform = useCallback(
+    (svgWidth: number, svgHeight: number, width: number, height: number) => {
+      const scale = Math.max(
+        SCALE_EXTENT[0],
+        Math.min(
+          (svgWidth - 2 * FIT_MARGIN) / width,
+          (svgHeight - 2 * FIT_MARGIN) / height,
+          maxFitScale ?? SCALE_EXTENT[1],
+        ),
+      );
+      return d3.zoomIdentity
+        .translate(
+          (svgWidth - width * scale) / 2,
+          (svgHeight - height * scale) / 2,
+        )
+        .scale(scale);
+    },
+    [maxFitScale],
   );
 
   useEffect(() => {
@@ -478,6 +576,8 @@ const GraphView = ({
 
     const graph: any = new dagreD3.graphlib.Graph().setGraph({
       rankdir: "LR",
+      nodesep: 14,
+      ranksep: 44,
     });
 
     // Clear previous graph content
@@ -507,13 +607,42 @@ const GraphView = ({
 
     const svgGroup: any = svg.append("g");
 
+    const openPath = new Set<string>(
+      selectedNodeId
+        ? [...findAncestorIds(treeData, selectedNodeId), selectedNodeId]
+        : [],
+    );
+
     // Draw the nodes
     for (let node of treeData) {
-      onDrawNode(node, graph);
+      onDrawNode(node, graph, openPath);
     }
 
     // Render the graph
     render(svgGroup, graph);
+
+    // dagre ends an edge wherever it meets the node's box, often a corner.
+    // Draw each from the right side of its node to the left side of the next.
+    // (It drops the node widths once drawn, so they are read off the boxes.)
+    const halfWidths = new Map<string, number>();
+    svgGroup.selectAll("g.node").each(function (this: SVGGElement, id: string) {
+      const box = this.querySelector("rect");
+      halfWidths.set(id, (box?.getBBox().width ?? 0) / 2);
+    });
+    const link = d3
+      .linkHorizontal<any, [number, number]>()
+      .source((edge) => {
+        const from = graph.node(edge.v);
+        return [from.x + (halfWidths.get(edge.v) ?? 0), from.y];
+      })
+      .target((edge) => {
+        const to = graph.node(edge.w);
+        return [to.x - (halfWidths.get(edge.w) ?? 0), to.y];
+      });
+    svgGroup
+      .selectAll("g.edgePath path.path")
+      .attr("d", link)
+      .attr("marker-end", null);
 
     svg
       .selectAll("g.node")
@@ -525,6 +654,7 @@ const GraphView = ({
 
     const zoom: any = d3
       .zoom<SVGSVGElement, unknown>()
+      .scaleExtent(SCALE_EXTENT)
       .on("zoom", function (event) {
         svgGroup.attr("transform", event.transform);
         updateZoomState({
@@ -535,6 +665,7 @@ const GraphView = ({
       });
 
     svg.call(zoom);
+    zoomRef.current = zoom;
 
     // Handle node click
     svg.selectAll("g.node").on("click", function () {
@@ -543,17 +674,7 @@ const GraphView = ({
     });
 
     const svgWidth = svg.node()?.clientWidth || (window.innerWidth * 70) / 100;
-    const svgHeight = svg.node()?.clientHeight || SVG_HEIGHT;
-    const graphWidth = graph.graph().width + 50;
-    const graphHeight = graph.graph().height + 50;
-
-    const zoomScale = Math.min(
-      svgWidth / graphWidth,
-      svgHeight / graphHeight,
-      maxFitScale ?? Infinity,
-    );
-    const defaultTranslateX = (svgWidth - graphWidth * zoomScale) / 2;
-    const defaultTranslateY = (svgHeight - graphHeight * zoomScale) / 2;
+    const svgHeight = svg.node()?.clientHeight || window.innerHeight;
 
     if (zoomStateRef.current.scale !== 0) {
       // Always restore zoom state if it exists to prevent recentering
@@ -569,7 +690,7 @@ const GraphView = ({
     } else if (selectedNodeId && graph.node(selectedNodeId)) {
       // Center on currentVisibleNode on first load
       const nodePosition = graph.node(selectedNodeId);
-      const scale = 1;
+      const scale = OPEN_SCALE;
       const { translateX, translateY } = centerNodeTransform(
         svgWidth,
         svgHeight,
@@ -592,9 +713,12 @@ const GraphView = ({
       // Apply initial zoom only if there is no existing zoom state and no currentVisibleNode
       svg.call(
         zoom.transform,
-        d3.zoomIdentity
-          .translate(defaultTranslateX, defaultTranslateY)
-          .scale(zoomScale),
+        fitTransform(
+          svgWidth,
+          svgHeight,
+          graph.graph().width,
+          graph.graph().height,
+        ),
       );
     }
 
@@ -616,66 +740,152 @@ const GraphView = ({
     setExpandedNodes,
     treeData,
     updateZoomState,
-    maxFitScale,
+    fitTransform,
   ]);
 
-  useEffect(() => {
-    const nodeId = currentVisibleNode?.id;
-    if (graph && nodeId) {
-      if (graph.node(nodeId)) {
-        const nodePosition = graph.node(nodeId);
-        const svg = d3.select<SVGSVGElement, unknown>(svgRef.current!);
-        const svgGroup = svg.select("g");
-
-        const svgWidth = svg.node()?.clientWidth || 0;
-        const svgHeight = svg.node()?.clientHeight || 0;
-
-        // Use current zoom state scale if available, otherwise default to 1
-        const scale =
-          zoomStateRef.current.scale !== 0 ? zoomStateRef.current.scale : 1;
-        const { translateX, translateY } = centerNodeTransform(
-          svgWidth,
-          svgHeight,
-          nodePosition,
-          scale,
+  /** Glides the graph to the open node, at the zoom it is at. */
+  const centerOpenNode = useCallback(
+    (duration: number) => {
+      const svgElement = svgRef.current;
+      const nodeId = currentVisibleNode?.id;
+      const nodePosition = nodeId && graph?.node(nodeId);
+      if (!svgElement || !zoomRef.current || !nodePosition) return;
+      const scale = zoomStateRef.current.scale || OPEN_SCALE;
+      const { translateX, translateY } = centerNodeTransform(
+        svgElement.clientWidth,
+        svgElement.clientHeight,
+        nodePosition,
+        scale,
+      );
+      d3.select<SVGSVGElement, unknown>(svgElement)
+        .transition()
+        .duration(duration)
+        .call(
+          zoomRef.current.transform as any,
+          d3.zoomIdentity.translate(translateX, translateY).scale(scale),
         );
+    },
+    [centerNodeTransform, currentVisibleNode?.id, graph],
+  );
 
-        const zoomTranslate = d3.zoomIdentity
-          .translate(translateX, translateY)
-          .scale(scale);
+  useEffect(() => {
+    const svgElement = svgRef.current;
+    centerOpenNode(800);
+    return () => {
+      if (svgElement) d3.select(svgElement).interrupt();
+    };
+  }, [centerOpenNode]);
 
-        // Create zoom behavior
-        const zoom = d3.zoom().on("zoom", function (event) {
-          svgGroup.attr("transform", event.transform);
-          updateZoomState({
-            translateX: event.transform.x,
-            translateY: event.transform.y,
-            scale: event.transform.k,
-          });
-        });
+  const zoomBy = (factor: number) => {
+    if (!svgRef.current || !zoomRef.current) return;
+    d3.select<SVGSVGElement, unknown>(svgRef.current)
+      .transition()
+      .duration(200)
+      .call(zoomRef.current.scaleBy as any, factor);
+  };
 
-        const transition = svg
-          .transition()
-          .duration(800)
-          .call(zoom.transform as any, zoomTranslate);
+  const fitGraph = () => {
+    const svgElement = svgRef.current;
+    if (!svgElement || !zoomRef.current || !graph) return;
+    const { width, height: graphHeight } = graph.graph();
+    d3.select<SVGSVGElement, unknown>(svgElement)
+      .transition()
+      .duration(350)
+      .call(
+        zoomRef.current.transform as any,
+        fitTransform(
+          svgElement.clientWidth,
+          svgElement.clientHeight,
+          width,
+          graphHeight,
+        ),
+      );
+  };
 
-        transition.on("end", () => {
-          updateZoomState({
-            translateX: translateX,
-            translateY: translateY,
-            scale: scale,
-          });
-        });
+  const controls = [
+    { label: "Zoom in", icon: AddRoundedIcon, onClick: () => zoomBy(ZOOM_STEP) },
+    {
+      label: "Zoom out",
+      icon: RemoveRoundedIcon,
+      onClick: () => zoomBy(1 / ZOOM_STEP),
+    },
+    { label: "Show the whole graph", icon: FitScreenRoundedIcon, onClick: fitGraph },
+    {
+      label: "Go to the open node",
+      icon: MyLocationRoundedIcon,
+      onClick: () => centerOpenNode(350),
+    },
+  ];
+  const hasNodes = treeData.length > 0;
 
-        return () => {
-          svg.interrupt();
-        };
-      }
-    }
-    return;
-  }, [centerNodeTransform, currentVisibleNode?.id, graph, updateZoomState]);
-
-  return <svg id="graphGroup" ref={svgRef} width="100%" height={height} />;
+  return (
+    <Box
+      sx={{
+        position: "relative",
+        width: "100%",
+        height,
+        flex: height === "100%" ? 1 : undefined,
+        minHeight: 0,
+        overflow: "hidden",
+        backgroundColor: palette.surface,
+      }}
+    >
+      <Box
+        component="svg"
+        id="graphGroup"
+        ref={svgRef}
+        sx={{
+          display: "block",
+          width: "100%",
+          height: "100%",
+          cursor: "grab",
+          "&:active": { cursor: "grabbing" },
+          "& g.node > rect": { transition: "filter 120ms ease" },
+          "& g.node:hover > rect": {
+            filter:
+              theme.palette.mode === "dark"
+                ? "brightness(1.15)"
+                : "brightness(0.97)",
+          },
+        }}
+      />
+      {hasNodes && (
+        <Box
+          role="toolbar"
+          aria-label="Graph view"
+          sx={{
+            position: "absolute",
+            right: 12,
+            bottom: 12,
+            display: "flex",
+            p: "3px",
+            borderRadius: "999px",
+            border: "1px solid",
+            borderColor: palette.controlBorder,
+            backgroundColor: palette.controlFill,
+          }}
+        >
+          {controls.map(({ label, icon: Icon, onClick }) => (
+            <Tooltip key={label} title={label} placement="top">
+              <IconButton
+                size="small"
+                aria-label={label}
+                onClick={onClick}
+                sx={{
+                  width: 32,
+                  height: 32,
+                  color: "text.secondary",
+                  "&:hover": { color: "text.primary" },
+                }}
+              >
+                <Icon sx={{ fontSize: 19 }} />
+              </IconButton>
+            </Tooltip>
+          ))}
+        </Box>
+      )}
+    </Box>
+  );
 };
 
 export default GraphView;

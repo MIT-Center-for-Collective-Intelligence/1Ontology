@@ -12,7 +12,15 @@ import {
 import { NodeApi, NodeRendererProps, Tree, TreeApi } from "react-arborist";
 import styles from "./drag.tree.module.css";
 import KeyboardArrowRightIcon from "@mui/icons-material/KeyboardArrowRight";
-import { Box, ToggleButton, Tooltip, useTheme } from "@mui/material";
+import {
+  Box,
+  Fade,
+  LinearProgress,
+  Theme,
+  ToggleButton,
+  Tooltip,
+  useTheme,
+} from "@mui/material";
 import EditIcon from "@mui/icons-material/Edit";
 import EditOffIcon from "@mui/icons-material/EditOff";
 import ChatIcon from "@mui/icons-material/Chat";
@@ -51,6 +59,10 @@ const INITIAL_LOAD_COUNT = 20;
 const LOAD_MORE_COUNT = 20;
 const EMPTY_SET = new Set<string>();
 
+/** The ground the outline and its toolbar share. */
+const OUTLINE_SURFACE = (theme: Theme) =>
+  theme.palette.mode === "dark" ? "#2f3136" : "#eef2f7";
+
 /** How long a scroll to a row takes. */
 const GLIDE_MS = 260;
 /** Rows that appear this soon after their parent opens fade in. */
@@ -64,6 +76,8 @@ const PREFETCH_INTENT_MS = 120;
 /** How long after a row opens its children may still be scrolled into view
  * as they arrive. */
 const REVEAL_WINDOW_MS = 2000;
+/** The loading bar waits this long, so a quick navigation does not flash it. */
+const PENDING_BAR_DELAY_MS = 120;
 
 interface PaginatedTreeData extends TreeData {
   isLoadMore?: boolean;
@@ -235,6 +249,7 @@ function OutlineView({
   showCopyButton = false,
   expandAncestorCategories = true,
   pulse = null,
+  pendingNodeId = null,
 }: {
   treeViewData: any;
   setSnackbarMessage: any;
@@ -262,6 +277,8 @@ function OutlineView({
   showCopyButton?: boolean;
   expandAncestorCategories?: boolean;
   pulse?: { nodeId: string; key: number } | null;
+  /** The node the outline is on its way to, while it or its path loads. */
+  pendingNodeId?: string | null;
 }) {
   const db = getFirestore();
   const [{ user }] = useAuth();
@@ -288,11 +305,17 @@ function OutlineView({
       "--tree-active-hover-bg": isDarkMode
         ? "rgba(76, 175, 80, 0.2)"
         : "rgba(76, 175, 80, 0.16)",
+      // The border around the open row. White does not show on the light
+      // surface, so light mode uses the row's green.
+      "--tree-active-ring": isDarkMode
+        ? "rgba(255, 255, 255, 0.7)"
+        : "rgba(76, 175, 80, 0.55)",
       "--tree-hover-bg": isDarkMode
         ? "rgba(255,255,255,0.05)"
         : "rgba(0,0,0,0.04)",
       "--tree-primary-text": theme.palette.text.primary,
       "--tree-secondary-text": theme.palette.text.secondary,
+      "--tree-category-text": isDarkMode ? "#f5a742" : "#b45f06",
       // Skill rows: light lavender, apart from nodes and the orange O*Net rows.
       "--tree-skill-text": isDarkMode ? "#c4b5fd" : "#7c3aed",
       // Activities proposed by a skill, not in the ontology yet: green.
@@ -608,6 +631,15 @@ function OutlineView({
     return index;
   }, [treeData]);
 
+  // The open node's path reloads on every navigation, but when its row is
+  // here already (a click in the outline) there is nothing to wait for.
+  const showPendingBar =
+    !!pendingNodeId &&
+    !(
+      pendingNodeId === currentVisibleNode?.id &&
+      nodePathIndex.has(pendingNodeId)
+    );
+
   // Helper function to find all occurrences of a node by its nodeId
   const findNodesByNodeId = useCallback(
     (
@@ -886,6 +918,23 @@ function OutlineView({
   // The target and the rows it was at when its ancestors were last opened.
   const expandedSignatureRef = useRef<string | null>(null);
   const lastReviewModeRef = useRef(reviewMode);
+  // The tree mounts once its panel has been measured, which can be after the
+  // data is here, and again if the panel was closed to nothing. A new tree has
+  // every row closed, so it starts over at the open node.
+  const mountedTreeRef = useRef<TreeApi<PaginatedTreeData> | null>(null);
+  const [treeMounts, setTreeMounts] = useState(0);
+  const attachTree = useCallback(
+    (api: TreeApi<PaginatedTreeData> | null | undefined) => {
+      treeRef.current = api ?? null;
+      if (!api || api === mountedTreeRef.current) return;
+      mountedTreeRef.current = api;
+      treeActivatedNodeIdRef.current = null;
+      lastScrolledNodeIdRef.current = null;
+      expandedSignatureRef.current = null;
+      setTreeMounts((n) => n + 1);
+    },
+    [treeRef],
+  );
 
   useEffect(() => {
     const tree = treeRef.current;
@@ -981,6 +1030,7 @@ function OutlineView({
     expandNodeById,
     nodePathIndex,
     treeData,
+    treeMounts,
     selectAlign,
     selectRow,
     reviewMode,
@@ -1651,11 +1701,12 @@ function OutlineView({
   const handleKeyDownCapture = useStableCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       yieldToUser();
-      containerRef.current?.setAttribute("data-keyboard", "");
       const tree = getTree();
+      // A shortcut (a screenshot, a copy) is not moving through the rows.
       if (!tree || tree.isEditing || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
+      containerRef.current?.setAttribute("data-keyboard", "");
       // A key pressed in a control inside a row (the copy button) is its own.
       const role = (e.target as HTMLElement).getAttribute?.("role");
       if (role !== "tree" && role !== "treeitem") return;
@@ -1697,29 +1748,17 @@ function OutlineView({
       {treeType !== "oNet" && userHasOntologyEditAccess(user, appName) && (
         <Box
           sx={{
-            position: "sticky",
-            top: 0,
             display: "flex",
-            justifyContent: "space-between",
             alignItems: "center",
-            flexWrap: "wrap",
-            zIndex: 1,
-            width: "95%",
-            backgroundColor: (theme) =>
-              theme.palette.mode === "dark"
-                ? "rgba(48, 49, 52, 0.96)"
-                : "#eef2f7",
-            border: "1px solid",
+            flexShrink: 0,
+            px: "10px",
+            py: "8px",
+            backgroundColor: OUTLINE_SURFACE,
+            borderBottom: "1px solid",
             borderColor: (theme) =>
               theme.palette.mode === "dark"
                 ? "rgba(255,255,255,0.08)"
                 : "rgba(15, 23, 42, 0.08)",
-            borderRadius: "10px",
-            px: "8px",
-            py: "8px",
-            my: "6px",
-            gap: 1,
-            mx: "5px",
           }}
         >
           <ToggleButton
@@ -1775,23 +1814,41 @@ function OutlineView({
           onTouchStart={yieldToUser}
           sx={{
             ...treeThemeVars,
-            backgroundColor: (theme) =>
-              theme.palette.mode === "dark" ? "#2f3136" : "#eef2f7",
-            border: "1px solid",
-            borderColor: (theme) =>
-              theme.palette.mode === "dark"
-                ? "rgba(255,255,255,0.08)"
-                : "rgba(15, 23, 42, 0.08)",
-            borderRadius: "10px",
+            backgroundColor: OUTLINE_SURFACE,
             overflow: "hidden",
           }}
         >
+          {/* Over the rows, so they don't shift as it comes and goes. */}
+          <Fade
+            in={showPendingBar}
+            style={{
+              transitionDelay: showPendingBar
+                ? `${PENDING_BAR_DELAY_MS}ms`
+                : "0ms",
+            }}
+            unmountOnExit
+          >
+            <LinearProgress
+              aria-label="Finding the node in the outline"
+              sx={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                right: 0,
+                zIndex: 2,
+                height: 3,
+                pointerEvents: "none",
+                backgroundColor: "rgba(255, 165, 0, 0.18)",
+                "& .MuiLinearProgress-bar": { backgroundColor: "orange" },
+              }}
+            />
+          </Fade>
           <RowContext.Provider value={rowState}>
             <FillFlexParent>
               {(dimens) => (
                 <Tree
                   {...dimens}
-                  ref={treeRef}
+                  ref={attachTree}
                   data={treeData}
                   onMove={handleTreeMove}
                   selectionFollowsFocus={false}
@@ -1964,7 +2021,9 @@ function OutlineRow({
                 [styles.onetLabel]: !data.category && !!data.oNetTask,
               })}
             >
-              <span className={styles.nodeTitle}>{data.name}</span>
+              <span className={styles.nodeTitle}>
+                {data.category ? <CollectionName name={data.name} /> : data.name}
+              </span>
               {!data.category &&
                 !isProposalRow(data) &&
                 ctx.nodesWithComments.has(data.nodeId) && (
@@ -2010,6 +2069,19 @@ function OutlineRow({
         </span>
       </div>
     </div>
+  );
+}
+
+/** A collection's name, with its brackets fainter than the name. */
+function CollectionName({ name }: { name: string }) {
+  const inner = /^\[(.*)\]$/.exec(name)?.[1];
+  if (inner === undefined) return <>{name}</>;
+  return (
+    <>
+      <span className={styles.bracket}>[</span>
+      {inner}
+      <span className={styles.bracket}>]</span>
+    </>
   );
 }
 
