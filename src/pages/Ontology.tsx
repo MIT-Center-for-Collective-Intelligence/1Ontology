@@ -380,6 +380,7 @@ const Ontology = ({
   const [hasInstantUpdate, setHasInstantUpdate] = useState(false);
   const hasInstantUpdateRef = useRef(false);
   const instantUpdateTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const titleGlowOffTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     hasInstantUpdateRef.current = hasInstantUpdate;
@@ -1923,6 +1924,19 @@ const Ontology = ({
     return getMainSpecializations(treeVisualization);
   }, [treeVisualization]);
 
+  // Ends the orange highlight on the title card and cancels the timer that
+  // would end it, so a glow is never left behind or cut short by an old timer.
+  const clearTitleHighlight = useCallback(() => {
+    if (titleGlowOffTimerRef.current) {
+      clearTimeout(titleGlowOffTimerRef.current);
+      titleGlowOffTimerRef.current = null;
+    }
+    const element = document.getElementById("property-title");
+    if (element) element.style.boxShadow = "";
+  }, []);
+
+  useEffect(() => clearTitleHighlight, [clearTitleHighlight]);
+
   const navigateToNode = useCallback(
     async (nodeId: string) => {
       // adding timeout to test if truncated issue persists
@@ -1934,14 +1948,20 @@ const Ontology = ({
       if (currentVisibleNode && nodeId === currentVisibleNode.id) {
         const element = document.getElementById(`property-title`);
         if (element) {
-          setTimeout(() => {
-            element.style.transition = "box-shadow 0.3s ease";
-            element.style.boxShadow = "0 0 10px 3px rgba(255, 165, 0, 0.7)";
-          }, 500);
-          setTimeout(() => {
+          // A repeated click keeps the glow steady and gives it a full turn
+          // again: the timer from the previous click is replaced.
+          if (titleGlowOffTimerRef.current) {
+            clearTimeout(titleGlowOffTimerRef.current);
+          }
+          element.style.transition = "box-shadow 0.3s ease";
+          element.style.boxShadow = "0 0 10px 3px rgba(255, 165, 0, 0.7)";
+          titleGlowOffTimerRef.current = setTimeout(() => {
             element.style.boxShadow = "";
-          }, 2000);
+            titleGlowOffTimerRef.current = null;
+          }, 1500);
         }
+      } else {
+        clearTitleHighlight();
       }
 
       // Get the node from cache or fetch it
@@ -1990,6 +2010,7 @@ const Ontology = ({
       currentImprovement,
       appName,
       currentVisibleNode,
+      clearTitleHighlight,
     ],
   );
 
