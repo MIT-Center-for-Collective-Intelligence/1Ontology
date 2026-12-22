@@ -45,7 +45,7 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
 
   return (
     <Box>
-      <Box sx={{ display: "flex", flexWrap: "wrap", px: 2.5, pt: 0.5 }}>
+      <Box sx={{ display: "flex", flexWrap: "wrap", px: 1, pt: 0.5 }}>
         {(imageUrls || []).map((imageUrl) => (
           <Box
             key={imageUrl}
@@ -96,9 +96,8 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
           width: "100%",
           display: "flex",
           alignItems: "center",
-          px: 2.5,
-          pb: 2,
-          pt: 0.5,
+          px: 1,
+          pb: 1,
         }}
       >
         <Box
@@ -140,7 +139,7 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
                     sx={{
                       color: iconMuted,
                       borderRadius: "12px",
-                      p: 1,
+                      p: 0.75,
                       "&:hover": {
                         backgroundColor:
                           theme.palette.mode === "dark"
@@ -149,7 +148,7 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
                       },
                     }}
                   >
-                    <CollectionsIcon sx={{ fontSize: 22 }} />
+                    <CollectionsIcon sx={{ fontSize: 20 }} />
                   </IconButton>
                 </Tooltip>
               ) : (
@@ -164,7 +163,7 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
                   sx={{
                     color: iconMuted,
                     borderRadius: "12px",
-                    p: 1,
+                    p: 0.75,
                     "&:hover": {
                       backgroundColor:
                         theme.palette.mode === "dark"
@@ -173,7 +172,7 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
                     },
                   }}
                 >
-                  <AddLinkIcon sx={{ fontSize: 22 }} />
+                  <AddLinkIcon sx={{ fontSize: 20 }} />
                 </IconButton>
               </Tooltip>
             )}
@@ -191,7 +190,7 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
                   borderRadius: "12px",
                   textTransform: "none",
                   fontWeight: 500,
-                  fontSize: 15,
+                  fontSize: 14,
                   color: iconMuted,
                 }}
               >
@@ -205,15 +204,17 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
             >
               <Button
                 onClick={handleSendMessage}
+                aria-label={onClose ? "Save" : "Send"}
                 variant="contained"
                 disableElevation
                 disabled={!inputValue && !imageUrls?.length}
                 sx={{
-                  minWidth: 44,
-                  width: 44,
-                  height: 44,
-                  p: 0,
-                  borderRadius: "14px",
+                  minWidth: 34,
+                  height: 34,
+                  px: onClose ? 1.75 : 0,
+                  py: 0,
+                  borderRadius: "10px",
+                  textTransform: "none",
                   boxShadow: "none",
                   backgroundColor: onClose
                     ? theme.palette.mode === "dark"
@@ -242,8 +243,8 @@ const MessageInputFooter: React.FC<MessageInputFooterProps> = ({
                   "Save"
                 ) : (
                   <svg
-                    width="19"
-                    height="19"
+                    width="16"
+                    height="16"
                     viewBox="0 0 18 18"
                     fill="none"
                     xmlns="http://www.w3.org/2000/svg"

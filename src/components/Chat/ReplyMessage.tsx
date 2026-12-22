@@ -48,9 +48,7 @@ const ReplyMessage: React.FC<ReplyMessageProps> = ({
     <Box ref={boxRef} key={index} sx={{ display: "flex", pt: 1.5, gap: 1 }}>
       <Box
         sx={{
-          width: "34px",
-          height: "34px",
-          cursor: "pointer",
+          width: "26px",
           borderRadius: "50%",
           flexShrink: 0,
         }}
@@ -58,33 +56,33 @@ const ReplyMessage: React.FC<ReplyMessageProps> = ({
         <OptimizedAvatar
           alt={reply.senderDetail?.fullname || ""}
           imageUrl={reply.senderDetail?.imageUrl || ""}
-          size={32}
-          sx={{ border: "none" }}
+          size={26}
+          sx={{ border: "none", cursor: "default" }}
         />
       </Box>
-      <Box sx={{ width: "100%" }}>
+      <Box sx={{ flex: 1, minWidth: 0 }}>
         <Box
           sx={{
             display: "flex",
-            alignItems: "center",
+            alignItems: "baseline",
             gap: 1,
             mb: 0.4,
           }}
         >
           <Box sx={{ display: "flex" }}>
             <Typography
-              sx={{ fontSize: "0.95rem", fontWeight: 700, lineHeight: 1.2 }}
+              sx={{ fontSize: "0.8125rem", fontWeight: 600, lineHeight: 1.2 }}
             >
               {reply.senderDetail.fullname}
             </Typography>
           </Box>
           <Typography
             sx={(theme) => ({
-              fontSize: "0.74rem",
+              fontSize: "0.75rem",
               color:
                 theme.palette.mode === "dark"
                   ? "rgba(255,255,255,0.62)"
-                  : "rgba(21,31,46,0.52)",
+                  : "rgba(21,31,46,0.64)",
             })}
           >
             {dayjs(new Date(reply.createdAt.toDate())).fromNow()}
@@ -113,18 +111,18 @@ const ReplyMessage: React.FC<ReplyMessageProps> = ({
               fontSize: "14px",
               fontWeight: "400",
               lineHeight: "20px",
-              p: "10px 12px",
-              borderRadius: "14px",
-              border: "none",
+              p: "8px 12px",
+              borderRadius: "12px",
               background: (theme) =>
                 theme.palette.mode === "dark"
-                  ? "linear-gradient(145deg, rgba(30, 32, 36, 0.95), rgba(22, 23, 27, 0.95))"
-                  : "linear-gradient(145deg, rgba(255, 255, 255, 0.98), rgba(245, 248, 252, 0.98))",
-              boxShadow: (theme) =>
+                  ? "rgba(255, 255, 255, 0.07)"
+                  : "#ffffff",
+              border: "1px solid",
+              borderColor: (theme) =>
                 theme.palette.mode === "dark"
-                  ? "0 8px 16px rgba(0,0,0,0.18)"
-                  : "0 7px 16px rgba(15,28,59,0.06)",
-              ":hover": {
+                  ? "transparent"
+                  : "rgba(18, 30, 60, 0.08)",
+              ":hover, :focus-within": {
                 "& .message-buttons": {
                   display: "block",
                 },
@@ -132,21 +130,21 @@ const ReplyMessage: React.FC<ReplyMessageProps> = ({
             }}
           >
             <Box
-              sx={{ fontSize: "16px", fontWeight: "400", lineHeight: "24px" }}
+              sx={{ fontSize: "14px", fontWeight: "400", lineHeight: "20px" }}
             >
               <MarkdownRender
                 text={reply.text}
                 sx={{
-                  fontSize: "13px",
+                  fontSize: "14px",
                   fontWeight: 400,
                   letterSpacing: "inherit",
                 }}
               />
               <Box
                 sx={{
-                  pt: 1,
+                  pt: reply.imageUrls?.length ? 1 : 0,
                   display: "flex",
-                  gap: "15px",
+                  gap: "8px",
                   justifyContent: "center",
                   flexWrap: "wrap",
                 }}
@@ -183,8 +181,9 @@ const ReplyMessage: React.FC<ReplyMessageProps> = ({
                 display: "flex",
                 flexWrap: "wrap",
                 alignItems: "center",
-                gap: "6px",
-                paddingTop: "7px",
+                gap: "4px",
+                mt: 0.5,
+                ml: "-4px",
               }}
             >
               <Emoticons
@@ -197,17 +196,19 @@ const ReplyMessage: React.FC<ReplyMessageProps> = ({
               />
               <IconButton
                 size="small"
+                aria-label="Add a reaction"
                 onClick={(e) => toggleEmojiPicker(e, boxRef, reply)}
                 sx={(theme) => ({
+                  p: "4px",
                   borderRadius: 999,
-                  border:
+                  color:
                     theme.palette.mode === "dark"
-                      ? "1px solid rgba(255,255,255,0.14)"
-                      : "1px solid rgba(18,30,60,0.16)",
+                      ? "rgba(255,255,255,0.6)"
+                      : "rgba(24,37,64,0.64)",
                 })}
               >
                 <AddReactionOutlined
-                  sx={{ fontSize: "19px" }}
+                  sx={{ fontSize: "17px" }}
                 />
               </IconButton>
             </Box>

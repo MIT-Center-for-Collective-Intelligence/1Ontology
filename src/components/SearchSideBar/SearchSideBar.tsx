@@ -5,6 +5,7 @@ import {
   GlobalStyles,
   IconButton,
   InputAdornment,
+  Link,
   List,
   ListItem,
   Skeleton,
@@ -23,6 +24,21 @@ import {
   getOperatingSystem,
 } from "@components/lib/firestoreClient/errors.firestore";
 import { Post } from "@components/lib/utils/Post";
+
+/** Where the listed results are from: the nodes this page has loaded, matched
+ * as the user types, or a search of the whole ontology. The local matches also
+ * stand in for a search that failed or found nothing. */
+type ResultsSource = "quick" | "search" | "failed" | "empty";
+
+/** Whether each word typed is in the node's title. Fuse alone also matches on
+ * a few shared letters ("Act" for "Teach"). */
+const hasEveryWord = (node: any, query: string) => {
+  const title = `${node.title ?? ""} ${node.context?.title ?? ""}`.toLowerCase();
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => title.includes(word));
+};
 
 const SearchSideBar = ({
   openSearchedNode,
@@ -57,11 +73,24 @@ const SearchSideBar = ({
   const pendingSelectRef = useRef(false);
   const [searchRefreshKey, setSearchRefreshKey] = useState(0);
   const [errorSearch, setErrorSearch] = useState(false);
+  const [resultsSource, setResultsSource] = useState<ResultsSource>("quick");
+  // The latest search: an answer that arrives after the user has typed again
+  // is dropped.
+  const searchIdRef = useRef(0);
 
   const theme = useTheme();
 
   const getSearchResults = (query: string) => {
-    return searchWithFuse?.(query)?.slice(0, 30) ?? [];
+    return (searchWithFuse?.(query) ?? [])
+      .filter((node: any) => hasEveryWord(node, query))
+      .slice(0, 30);
+  };
+
+  const dropSearch = () => {
+    searchIdRef.current += 1;
+    setLoadingSearchResult(false);
+    setErrorSearch(false);
+    setResultsSource("quick");
   };
 
   const handleFocus = (
@@ -78,14 +107,10 @@ const SearchSideBar = ({
       if (searchResults.length > 0) {
         setIsListOpen(true);
       } else {
-        const freshResults = getSearchResults(searchQuery.trim());
-        if (freshResults.length === 0) {
-          setIsListOpen(!!lastSearches.length);
-        } else {
-          setSearchResults(freshResults);
-          setSearchRefreshKey((prevKey) => prevKey + 1);
-          setIsListOpen(true);
-        }
+        setSearchResults(getSearchResults(searchQuery.trim()));
+        if (resultsSource === "search") setResultsSource("quick");
+        setSearchRefreshKey((prevKey) => prevKey + 1);
+        setIsListOpen(true);
       }
     } else if (lastSearches.length > 0) {
       setIsListOpen(true);
@@ -100,6 +125,8 @@ const SearchSideBar = ({
     }
   };
   const clearSearch = () => {
+    dropSearch();
+    setSearchResults([]);
     setSearchQuery("");
     setIsListOpen(false);
     setIsFocused(false);
@@ -109,6 +136,7 @@ const SearchSideBar = ({
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
+    dropSearch();
     setSearchQuery(value);
     if (onSearchChange) onSearchChange(value);
     if (value.trim()) {
@@ -171,6 +199,8 @@ const SearchSideBar = ({
 
   const searchQueryHandler = useCallback(async () => {
     if (!searchQuery.trim()) return;
+    searchIdRef.current += 1;
+    const searchId = searchIdRef.current;
 
     try {
       setErrorSearch(false);
@@ -191,6 +221,7 @@ const SearchSideBar = ({
             }
           : {}),
       });
+      if (searchIdRef.current !== searchId) return;
       const chromaResults: any[] = [...(response.results || [])];
       const results =
         chromaResults.length > 0
@@ -198,18 +229,21 @@ const SearchSideBar = ({
           : fuseSearch.slice(0, 30);
 
       setSearchResults(results);
+      setResultsSource(chromaResults.length > 0 ? "search" : "empty");
       setIsListOpen(true);
     } catch (error) {
       console.error(error);
+      if (searchIdRef.current !== searchId) return;
       setErrorSearch(true);
       const fuseFallback = searchWithFuse?.(searchQuery)?.slice(0, 30) ?? [];
       if (fuseFallback.length > 0) {
         setSearchResults(fuseFallback);
+        setResultsSource("failed");
         setErrorSearch(false);
         setIsListOpen(true);
       }
     } finally {
-      setLoadingSearchResult(false);
+      if (searchIdRef.current === searchId) setLoadingSearchResult(false);
     }
   }, [searchQuery, searchWithFuse, appName, onFocusChange, publicMode]);
 
@@ -218,6 +252,8 @@ const SearchSideBar = ({
       searchQueryHandler();
     }
     if (event.key === "Escape") {
+      dropSearch();
+      setSearchResults([]);
       setSearchQuery("");
       if (onSearchChange) onSearchChange("");
     }
@@ -298,6 +334,45 @@ const SearchSideBar = ({
         : "0 18px 44px rgba(15, 23, 42, 0.16)",
     backdropFilter: "blur(10px)",
   };
+
+  const headingSx = {
+    fontSize: "0.8rem",
+    fontWeight: 600,
+    color: "text.secondary",
+  } as const;
+
+  const resultsHeading = (
+    <Box sx={{ px: 2, pb: 0.75, flexShrink: 0 }}>
+      {resultsSource === "search" ? (
+        <Typography sx={headingSx}>Search results</Typography>
+      ) : resultsSource === "quick" ? (
+        <>
+          <Typography sx={headingSx}>
+            {searchResults.length > 0
+              ? "Quick matches from the nodes loaded so far"
+              : "No quick matches in the nodes loaded so far"}
+          </Typography>
+          <Link
+            component="button"
+            type="button"
+            underline="hover"
+            onClick={searchQueryHandler}
+            sx={{ fontSize: "0.8rem", fontWeight: 600, textAlign: "left" }}
+          >
+            Press Enter to search the whole ontology
+          </Link>
+        </>
+      ) : (
+        <Alert severity="warning" sx={{ borderRadius: "12px", py: 0 }}>
+          {resultsSource === "failed"
+            ? "The search isn't working right now. These are only quick matches from the nodes loaded so far."
+            : searchResults.length > 0
+              ? "The search found nothing. These are only quick matches from the nodes loaded so far."
+              : "The search found nothing."}
+        </Alert>
+      )}
+    </Box>
+  );
 
   return (
     <Box
@@ -532,6 +607,7 @@ const SearchSideBar = ({
               Recent searches
             </Typography>
           )}
+          {searchQuery.trim() !== "" && resultsHeading}
 
           <List
             sx={{

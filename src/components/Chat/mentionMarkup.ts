@@ -87,24 +87,28 @@ function expandPlainRange(
   return [a, b];
 }
 
+/** Where an offset in the plain text is in the markup. One inside a mention
+ * goes to its end: expandPlainRange first widens edits to whole mentions. */
+function plainToMarkupOffset(pieces: Piece[], offset: number): number {
+  for (const pc of pieces) {
+    if (offset > pc.plainEnd) continue;
+    if (pc.kind === "text") return pc.markupStart + (offset - pc.plainStart);
+    return offset <= pc.plainStart ? pc.markupStart : pc.markupEnd;
+  }
+  return pieces.length ? pieces[pieces.length - 1].markupEnd : 0;
+}
+
+/** The range can be empty, where text is only inserted. */
 function plainRangeToMarkupRange(
   markup: string,
   plainStart: number,
   plainEnd: number,
-): { start: number; end: number } | null {
+): { start: number; end: number } {
   const pieces = parsePieces(markup);
-  let ms = Infinity;
-  let me = 0;
-  let found = false;
-  for (const pc of pieces) {
-    if (plainStart < pc.plainEnd && plainEnd > pc.plainStart) {
-      found = true;
-      ms = Math.min(ms, pc.markupStart);
-      me = Math.max(me, pc.markupEnd);
-    }
-  }
-  if (!found) return null;
-  return { start: ms, end: me };
+  return {
+    start: plainToMarkupOffset(pieces, plainStart),
+    end: plainToMarkupOffset(pieces, plainEnd),
+  };
 }
 
 /** Apply a plain-text edit from the textarea back into markup. */
@@ -134,8 +138,10 @@ export function applyPlainTextEdit(
   let eEnd = prevPlain.length - b;
   [eStart, eEnd] = expandPlainRange(markup, eStart, eEnd);
   const m = plainRangeToMarkupRange(markup, eStart, eEnd);
-  if (!m) return markup;
-  const newMid = newPlain.slice(eStart, newPlain.length - b);
+  const newMid = newPlain.slice(
+    eStart,
+    eEnd + (newPlain.length - prevPlain.length),
+  );
   return markup.slice(0, m.start) + newMid + markup.slice(m.end);
 }
 
@@ -166,7 +172,6 @@ export function insertMentionMarkup(
   let eEnd = caretPlain;
   [eStart, eEnd] = expandPlainRange(markup, eStart, eEnd);
   const m = plainRangeToMarkupRange(markup, eStart, eEnd);
-  if (!m) return markup;
   return markup.slice(0, m.start) + mentionMarkup + markup.slice(m.end);
 }
 

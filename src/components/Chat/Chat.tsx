@@ -89,6 +89,16 @@ function emptyStateMessageForChatType(chatType: string): string {
   );
 }
 
+const CONTINUES_WITHIN_SECONDS = 5 * 60;
+
+/** Whether a message is shown under the one before it without repeating the
+ * sender: the same person, a few minutes later at most. */
+const continuesPrevious = (message: IChatMessage, previous?: IChatMessage) =>
+  !!previous &&
+  previous.sender === message.sender &&
+  message.createdAt.seconds - previous.createdAt.seconds <
+    CONTINUES_WITHIN_SECONDS;
+
 const Chat = ({
   user,
   confirmIt,
@@ -675,10 +685,11 @@ const Chat = ({
   const renderMessages = (messages: IChatMessage[]) => {
     return (
       <Box>
-        {[...messages].map((message) => (
+        {messages.map((message, index) => (
           <MessageComponent
             key={message.id}
             message={message}
+            continued={continuesPrevious(message, messages[index - 1])}
             user={user}
             editing={editing}
             setEditing={setEditing}
@@ -708,81 +719,12 @@ const Chat = ({
     <Box
       sx={{
         position: "relative",
-        borderRadius: "28px",
         listStyle: "none",
-        transition: "box-shadow 0.3s, border-color 0.3s, background 0.3s",
         flex: 1,
         minHeight: 0,
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
-        isolation: "isolate",
-        backdropFilter: "blur(28px) saturate(180%)",
-        WebkitBackdropFilter: "blur(28px) saturate(180%)",
-        background: (theme) =>
-          theme.palette.mode === "dark"
-            ? `linear-gradient(145deg, ${alpha("#ffffff", 0.16)} 0%, ${alpha(
-                "#8ab4ff",
-                0.1,
-              )} 42%, ${alpha("#05070d", 0.58)} 100%)`
-            : `linear-gradient(145deg, ${alpha("#ffffff", 0.82)} 0%, ${alpha(
-                "#dfeaff",
-                0.68,
-              )} 44%, ${alpha("#ffffff", 0.42)} 100%)`,
-        border: (theme) =>
-          theme.palette.mode === "dark"
-            ? "1px solid rgba(255, 255, 255, 0.24)"
-            : "1px solid rgba(255, 255, 255, 0.72)",
-        boxShadow: (theme) =>
-          theme.palette.mode === "dark"
-            ? `inset 0 1px 0 ${alpha("#ffffff", 0.2)}, inset 0 -1px 0 ${alpha(
-                "#ffffff",
-                0.06,
-              )}, 0 24px 70px ${alpha("#000000", 0.36)}`
-            : `inset 0 1px 0 ${alpha("#ffffff", 0.9)}, inset 0 -1px 0 ${alpha(
-                "#ffffff",
-                0.42,
-              )}, 0 24px 70px ${alpha("#1d3769", 0.16)}`,
-        "&::before": {
-          content: '""',
-          position: "absolute",
-          inset: 0,
-          zIndex: -2,
-          background: (theme) =>
-            theme.palette.mode === "dark"
-              ? `radial-gradient(circle at 20% 8%, ${alpha(
-                  theme.palette.primary.light,
-                  0.28,
-                )}, transparent 34%), radial-gradient(circle at 88% 4%, ${alpha(
-                  "#ffffff",
-                  0.14,
-                )}, transparent 24%), radial-gradient(circle at 50% 110%, ${alpha(
-                  theme.palette.secondary?.main || theme.palette.primary.main,
-                  0.18,
-                )}, transparent 36%)`
-              : `radial-gradient(circle at 18% 8%, ${alpha(
-                  theme.palette.primary.light,
-                  0.3,
-                )}, transparent 34%), radial-gradient(circle at 88% 6%, ${alpha(
-                  "#ffffff",
-                  0.88,
-                )}, transparent 26%), radial-gradient(circle at 50% 112%, ${alpha(
-                  theme.palette.primary.main,
-                  0.13,
-                )}, transparent 38%)`,
-        },
-        "&::after": {
-          content: '""',
-          position: "absolute",
-          inset: "1px",
-          zIndex: -1,
-          borderRadius: "27px",
-          pointerEvents: "none",
-          background:
-            "linear-gradient(135deg, rgba(255,255,255,0.34), rgba(255,255,255,0.06) 38%, rgba(255,255,255,0.18) 100%)",
-          mixBlendMode: "screen",
-          opacity: 0.75,
-        },
       }}
     >
       <Box
@@ -832,15 +774,9 @@ const Chat = ({
             flex: "1 1 0",
             minHeight: 0,
             overflow: "auto",
-            borderRadius: "28px 28px 18px 18px",
-            background: (theme) =>
-              `linear-gradient(180deg, ${alpha(
-                theme.palette.background.paper,
-                theme.palette.mode === "dark" ? 0.08 : 0.22,
-              )}, transparent 36%)`,
-            "&::-webkit-scrollbar": {
-              display: "none",
-            },
+            scrollbarWidth: "thin",
+            scrollbarColor: (theme) =>
+              `${alpha(theme.palette.text.primary, 0.2)} transparent`,
           }}
         >
           {isLoading && (
@@ -904,7 +840,7 @@ const Chat = ({
             </Box>
           )}
 
-          {messages.length === 0 ? (
+          {isLoading ? null : messages.length === 0 ? (
             <Box
               sx={{
                 display: "flex",
@@ -1012,14 +948,14 @@ const Chat = ({
               </Box>
             </Box>
           ) : (
-            <Box sx={{ px: 2, pb: 1 }}>{renderMessages([...messages])}</Box>
+            <Box sx={{ px: 1, pb: 1.5 }}>{renderMessages([...messages])}</Box>
           )}
         </Box>
         <Box
           sx={{
             flexShrink: 0,
             mt: "auto",
-            p: 2,
+            px: 1,
             pt: 1,
             width: "100%",
           }}

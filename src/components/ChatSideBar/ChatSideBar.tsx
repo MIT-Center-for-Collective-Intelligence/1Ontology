@@ -342,19 +342,12 @@ const ChatSideBar = ({
             minHeight: 0,
             flexShrink: 0,
             borderRadius: 9999,
-            px: 0.75,
-            py: 0.5,
-            mb: 1.25,
+            p: "3px",
+            mb: 1,
             background: (theme) =>
               theme.palette.mode === "dark"
-                ? "linear-gradient(160deg, rgba(38, 39, 44, 0.98), rgba(22, 23, 27, 0.96))"
-                : "linear-gradient(160deg, rgba(252, 253, 255, 0.98), rgba(238, 242, 250, 0.96))",
-            border: (theme) =>
-              theme.palette.mode === "dark"
-                ? "1px solid rgba(255, 255, 255, 0.09)"
-                : "1px solid rgba(18, 30, 60, 0.09)",
-            boxShadow:
-              "inset 0 1px 0 rgba(255,255,255,0.06), inset 0 -1px 0 rgba(0,0,0,0.12), 0 2px 8px rgba(0, 0, 0, 0.06)",
+                ? "rgba(255, 255, 255, 0.06)"
+                : "rgba(18, 30, 60, 0.06)",
             ".MuiTabs-scroller": {
               mx: 0,
               scrollBehavior: "smooth",
@@ -374,16 +367,15 @@ const ChatSideBar = ({
               gap: { xs: 0.375, sm: 0.5 },
               justifyContent: "flex-start",
               alignItems: "stretch",
-              minHeight: 44,
+              minHeight: 32,
             },
             ".MuiTab-root": {
               flex: "0 0 auto",
               maxWidth: "none",
-              minHeight: 44,
+              minHeight: 32,
               borderRadius: 9999,
-              fontWeight: 700,
-              fontSize: "0.875rem",
-              letterSpacing: "0.01em",
+              fontWeight: 600,
+              fontSize: "0.8125rem",
               textTransform: "none",
               whiteSpace: "nowrap",
               justifyContent: "center",
@@ -430,7 +422,7 @@ const ChatSideBar = ({
                         display: "inline-flex",
                         alignItems: "center",
                         maxWidth: "max-content",
-                        px: { xs: 2, sm: 2.5 },
+                        px: 1.5,
                         py: 0.625,
                         borderRadius: 9999,
                         boxSizing: "border-box",
@@ -441,18 +433,8 @@ const ChatSideBar = ({
                             : "rgb(145, 58, 14)",
                         background:
                           theme.palette.mode === "dark"
-                            ? "linear-gradient(165deg, rgba(72, 48, 36, 0.98) 0%, rgba(52, 34, 26, 0.92) 100%)"
-                            : "linear-gradient(165deg, rgba(255, 222, 186, 0.85) 0%, rgba(255, 188, 128, 0.65) 100%)",
-                        border:
-                          theme.palette.mode === "dark"
-                            ? "1px solid rgba(255, 168, 108, 0.45)"
-                            : "1px solid rgba(180, 72, 20, 0.35)",
-                        boxShadow:
-                          theme.palette.mode === "dark"
-                            ? "inset 0 1px 0 rgba(255, 200, 150, 0.12), 0 1px 0 rgba(0,0,0,0.35), 0 2px 10px rgba(255, 120, 50, 0.12)"
-                            : "inset 0 1px 0 rgba(255,255,255,0.65), 0 1px 2px rgba(120, 50, 10, 0.08)",
-                        transition:
-                          "background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease",
+                            ? "rgba(255, 146, 78, 0.2)"
+                            : "rgba(255, 170, 104, 0.4)",
                       })}
                     >
                       {tab.title}
@@ -465,8 +447,8 @@ const ChatSideBar = ({
                   maxWidth: "none",
                   "&&": {
                     minWidth: "unset",
-                    py: 0.625,
-                    px: { xs: 1, sm: 1.25 },
+                    py: 0,
+                    px: isSelected ? 0 : 1.25,
                   },
                 }}
               />
@@ -475,19 +457,13 @@ const ChatSideBar = ({
         </Tabs>
       )}
       <Box
-        sx={(theme) => ({
+        sx={{
           flex: 1,
           minHeight: 0,
           display: "flex",
           flexDirection: "column",
-          backdropFilter: "blur(8px)",
-          WebkitBackdropFilter: "blur(8px)",
-          boxShadow:
-            theme.palette.mode === "dark"
-              ? "inset 0 1px 0 rgba(255,255,255,0.03), 0 10px 24px rgba(0,0,0,0.25)"
-              : "inset 0 1px 0 rgba(255,255,255,0.82), 0 8px 22px rgba(17,30,59,0.08)",
           overflow: "hidden",
-        })}
+        }}
       >
         {activeChatTab ? (
           <Box

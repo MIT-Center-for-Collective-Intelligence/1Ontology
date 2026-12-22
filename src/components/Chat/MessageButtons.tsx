@@ -33,6 +33,11 @@ export const MessageButtons = ({
 }: CommentButtonProps) => {
   const isSender = user?.uname === message.sender;
 
+  const canReply = !!replyMessage && !message.parentMessage;
+  const canMarkUnread = !!makeMessageUnread && !message.parentMessage;
+  // Otherwise an empty frame would show.
+  if (!isSender && !canReply && !canMarkUnread) return null;
+
   return (
     <Box
       sx={{
@@ -41,10 +46,10 @@ export const MessageButtons = ({
         position: "absolute",
         background: (theme) =>
           theme.palette.mode === "dark"
-            ? "rgba(24, 25, 29, 0.95)"
+            ? "#2b2c31"
             : "rgba(255, 255, 255, 0.95)",
-        top: "-44px",
-        right: "0px",
+        top: "-30px",
+        right: "8px",
         borderRadius: "12px",
         border: (theme) =>
           theme.palette.mode === "dark"
@@ -54,10 +59,11 @@ export const MessageButtons = ({
           theme.palette.mode === "dark"
             ? "0 10px 22px rgba(0,0,0,0.35)"
             : "0 8px 18px rgba(15,28,59,0.14)",
-        p: "3px 4px",
+        p: "2px",
         ...sx,
         "& .MuiIconButton-root": {
           borderRadius: "9px",
+          p: "5px",
           color: (theme) =>
             theme.palette.mode === "dark"
               ? "rgba(255,255,255,0.82)"
@@ -74,19 +80,19 @@ export const MessageButtons = ({
       {replyMessage && !message.parentMessage && (
         <Tooltip title={"reply"}>
           <IconButton onClick={replyMessage}>
-            <ReplyIcon sx={{ fontSize: "19px" }} />
+            <ReplyIcon sx={{ fontSize: "17px" }} />
           </IconButton>
         </Tooltip>
       )}
       {/* <Tooltip title={"react"}>
         <IconButton onClick={(e: any) => toggleEmojiPicker(e, boxRef, message)}>
-          <AddReactionIcon color="secondary" sx={{ fontSize: "19px" }} />
+          <AddReactionIcon color="secondary" sx={{ fontSize: "17px" }} />
         </IconButton>
       </Tooltip> */}
       {!message.parentMessage && makeMessageUnread && (
         <Tooltip title={"unread"}>
           <IconButton onClick={() => makeMessageUnread(message)}>
-            <MarkAsUnreadIcon color="secondary" sx={{ fontSize: "19px" }} />
+            <MarkAsUnreadIcon color="secondary" sx={{ fontSize: "17px" }} />
           </IconButton>
         </Tooltip>
       )}
@@ -98,14 +104,14 @@ export const MessageButtons = ({
       {isSender && handleEditMessage && (
         <Tooltip title={"Edit message"}>
           <IconButton onClick={handleEditMessage}>
-            <EditIcon sx={{ fontSize: "19px" }} />
+            <EditIcon sx={{ fontSize: "17px" }} />
           </IconButton>
         </Tooltip>
       )}
       {handleDeleteMessage && isSender && (
         <Tooltip title={"Delete message"}>
           <IconButton onClick={handleDeleteMessage}>
-            <DeleteIcon sx={{ fontSize: "19px" }} />
+            <DeleteIcon sx={{ fontSize: "17px" }} />
           </IconButton>
         </Tooltip>
       )}

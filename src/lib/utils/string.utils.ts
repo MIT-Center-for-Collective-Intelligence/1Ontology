@@ -125,12 +125,11 @@ export const getPropertyValue = (
   return null;
 };
 
-export const timeAgo = (timestamp: Timestamp) => {
+export const timeAgo = (timestamp: Timestamp, now: number = Date.now()) => {
   if (!timestamp) {
     return "";
   }
-  const now = new Date();
-  const timeDifference = now.getTime() - timestamp.toMillis();
+  const timeDifference = now - timestamp.toMillis();
 
   const seconds = Math.floor(timeDifference / 1000);
   const minutes = Math.floor(seconds / 60);
@@ -290,10 +289,10 @@ export const getTooltipHelper = (property: string): string => {
   return propertyDescriptions[property] || "";
 };
 
-export const isOnline = (timestamp: Timestamp) => {
+/** Whether someone used the app in the 10 minutes before `now`. */
+export const isOnline = (timestamp: Timestamp, now: number = Date.now()) => {
   if (!timestamp) return false;
-  const now = new Date();
-  const timeDifference = now.getTime() - timestamp.toMillis();
+  const timeDifference = now - timestamp.toMillis();
   const minutes = Math.floor(timeDifference / 1000 / 60);
   return minutes < 10;
 };

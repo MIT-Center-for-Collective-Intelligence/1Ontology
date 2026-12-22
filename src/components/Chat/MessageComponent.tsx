@@ -4,6 +4,7 @@ import { CSSTransition } from "react-transition-group";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
 
+import ReplyIcon from "@mui/icons-material/Reply";
 import LinkIcon from "@mui/icons-material/Link";
 import { DESIGN_SYSTEM_COLORS } from "@components/lib/theme/colors";
 import MarkdownRender from "../Markdown/MarkdownRender";
@@ -18,6 +19,7 @@ import { AddReactionOutlined } from "@mui/icons-material";
 
 const MessageComponent = ({
   message,
+  continued,
   user,
   editing,
   setEditing,
@@ -39,6 +41,8 @@ const MessageComponent = ({
   setOpenMedia,
 }: {
   message: any;
+  /** Follows a message by the same person: no avatar, name or time. */
+  continued?: boolean;
   user: any;
   editing: any;
   setEditing: any;
@@ -118,34 +122,33 @@ const MessageComponent = ({
         sx={{
           display: "flex",
           gap: 1.25,
-          pt: 1.75,
+          pt: continued ? 0.75 : 2.25,
         }}
       >
         {message.senderDetail && (
           <Box
             sx={{
-              width: "42px",
-              height: "42px",
-              cursor: "pointer",
-              borderRadius: "50%",
+              width: "32px",
               flexShrink: 0,
             }}
           >
+            {!continued && (
             <OptimizedAvatar
               alt={message.senderDetail.fullname || ""}
               imageUrl={message.senderDetail.imageUrl || ""}
-              size={40}
-              sx={{ border: "none" }}
+              size={32}
+              sx={{ border: "none", cursor: "default" }}
             />
+            )}
           </Box>
         )}
 
-        <Box sx={{ width: "100%" }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
           <Box
             sx={{
-              display: "flex",
-              alignItems: "center",
-              gap: 1.25,
+              display: continued ? "none" : "flex",
+              alignItems: "baseline",
+              gap: 1,
               mb: 0.5,
             }}
           >
@@ -153,8 +156,8 @@ const MessageComponent = ({
               <Box sx={{ display: "flex" }}>
                 <Typography
                   sx={{
-                    fontSize: "0.98rem",
-                    fontWeight: 700,
+                    fontSize: "0.875rem",
+                    fontWeight: 600,
                     lineHeight: 1.2,
                   }}
                 >
@@ -164,13 +167,14 @@ const MessageComponent = ({
             )}
             {message.createdAt && (
               <Typography
+                title={message.createdAt.toDate().toLocaleString()}
                 sx={(theme) => ({
-                  fontSize: "0.72rem",
-                  fontWeight: 500,
+                  fontSize: "0.75rem",
+                  fontWeight: 400,
                   color:
                     theme.palette.mode === "dark"
-                      ? "rgba(255,255,255,0.72)"
-                      : "rgba(21,31,46,0.58)",
+                      ? "rgba(255,255,255,0.6)"
+                      : "rgba(21,31,46,0.64)",
                 })}
               >
                 {createdAtLabel}
@@ -200,24 +204,18 @@ const MessageComponent = ({
                 fontSize: "14px",
                 fontWeight: "400",
                 lineHeight: "20px",
-                p: "13px 14px 12px",
-                borderRadius: "16px",
-                border: "none",
+                p: "10px 12px 8px",
+                borderRadius: "14px",
                 background: (theme) =>
                   theme.palette.mode === "dark"
-                    ? "linear-gradient(140deg, rgba(31, 33, 38, 0.98), rgba(22, 23, 27, 0.98))"
-                    : "linear-gradient(140deg, rgba(255,255,255,0.98), rgba(246,248,252,0.98))",
-                boxShadow: (theme) =>
+                    ? "rgba(255, 255, 255, 0.07)"
+                    : "#ffffff",
+                border: "1px solid",
+                borderColor: (theme) =>
                   theme.palette.mode === "dark"
-                    ? "0 8px 16px rgba(0,0,0,0.18)"
-                    : "0 7px 16px rgba(15, 28, 59, 0.06)",
-                transition: "transform 0.2s ease, box-shadow 0.2s ease",
-                ":hover": {
-                  transform: "translateY(-1px)",
-                  boxShadow: (theme) =>
-                    theme.palette.mode === "dark"
-                      ? "0 10px 20px rgba(0,0,0,0.24)"
-                      : "0 9px 20px rgba(15, 28, 59, 0.09)",
+                    ? "transparent"
+                    : "rgba(18, 30, 60, 0.08)",
+                ":hover, :focus-within": {
                   "& .message-buttons": {
                     display: "block",
                   },
@@ -289,7 +287,7 @@ const MessageComponent = ({
                 <MarkdownRender
                   text={message.text}
                   sx={{
-                    fontSize: "13px",
+                    fontSize: "14px",
                     fontWeight: 400,
                     letterSpacing: "inherit",
                   }}
@@ -298,9 +296,9 @@ const MessageComponent = ({
 
               <Box
                 sx={{
-                  pt: 1,
+                  pt: message.imageUrls?.length ? 1 : 0,
                   display: "flex",
-                  gap: "15px",
+                  gap: "8px",
                   justifyContent: "center",
                   flexWrap: "wrap",
                 }}
@@ -337,8 +335,9 @@ const MessageComponent = ({
                   display: "flex",
                   flexWrap: "wrap",
                   alignItems: "center",
-                  gap: "6px",
-                  mt: 0.5,
+                  gap: "4px",
+                  mt: 0.75,
+                  ml: "-4px",
                 }}
               >
                 <Emoticons
@@ -352,17 +351,15 @@ const MessageComponent = ({
                 <IconButton
                   onClick={(e) => toggleEmojiPicker(e, boxRef, message)}
                   size="small"
+                  aria-label="Add a reaction"
                   sx={(theme) => ({
+                    p: "4px",
                     borderRadius: 999,
                     border: "none",
                     color:
                       theme.palette.mode === "dark"
-                        ? "rgba(255,255,255,0.82)"
-                        : "rgba(24,37,64,0.72)",
-                    bgcolor:
-                      theme.palette.mode === "dark"
-                        ? "rgba(255,255,255,0.04)"
-                        : "rgba(248,250,255,0.75)",
+                        ? "rgba(255,255,255,0.6)"
+                        : "rgba(24,37,64,0.64)",
                     "&:hover": {
                       bgcolor:
                         theme.palette.mode === "dark"
@@ -372,7 +369,7 @@ const MessageComponent = ({
                   })}
                 >
                   <AddReactionOutlined
-                    sx={{ fontSize: "19px" }}
+                    sx={{ fontSize: "17px" }}
                   />
                 </IconButton>
                 <Button
@@ -383,24 +380,25 @@ const MessageComponent = ({
                   }
                   sx={(theme) => ({
                     marginLeft: "auto",
-                    fontSize: "0.86rem",
-                    fontWeight: 700,
+                    fontSize: "0.8rem",
+                    fontWeight: 600,
                     lineHeight: 1,
                     textTransform: "none",
                     borderRadius: 999,
-                    minHeight: 34,
-                    px: 1.25,
-                    border: "none",
+                    minHeight: 26,
+                    minWidth: 0,
+                    px: 1,
+                    gap: 0.5,
+                    // Orange only where there is something to open.
                     color:
-                      theme.palette.mode === "dark"
-                        ? "#ffaf70"
-                        : "#b85313",
-                    background:
-                      showReplies === message.id
+                      message?.totalReplies || showReplies === message.id
                         ? theme.palette.mode === "dark"
-                          ? "linear-gradient(140deg, rgba(93, 59, 38, 0.94), rgba(58, 38, 26, 0.94))"
-                          : "linear-gradient(140deg, rgba(255, 204, 161, 0.88), rgba(255, 185, 122, 0.84))"
-                        : "transparent",
+                          ? "#ffaf70"
+                          : "#b85313"
+                        : theme.palette.mode === "dark"
+                          ? "rgba(255,255,255,0.6)"
+                          : "rgba(24,37,64,0.64)",
+                    "& svg": { fontSize: 17 },
                     "&:hover": {
                       background:
                         theme.palette.mode === "dark"
@@ -408,19 +406,21 @@ const MessageComponent = ({
                           : "rgba(255, 168, 98, 0.18)",
                     },
                   })}
-                  variant="outlined"
+                  variant="text"
+                  aria-expanded={showReplies === message.id}
                 >
                   {showReplies === message.id ? (
                     <KeyboardArrowUpIcon />
-                  ) : (
+                  ) : message?.totalReplies ? (
                     <KeyboardArrowDownIcon />
+                  ) : (
+                    <ReplyIcon />
                   )}
                   {showReplies === message.id
                     ? "Hide"
-                    : message?.totalReplies || null}{" "}
-                  {message?.totalReplies && message.totalReplies > 1
-                    ? "Replies"
-                    : "Reply"}
+                    : message?.totalReplies
+                      ? `${message.totalReplies} ${message.totalReplies > 1 ? "replies" : "reply"}`
+                      : "Reply"}
                 </Button>
               </Box>
             </Box>

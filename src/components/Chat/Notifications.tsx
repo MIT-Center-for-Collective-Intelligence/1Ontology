@@ -1,3 +1,4 @@
+import { useOntologyNotifications } from "@components/lib/hooks/useOntologyNotifications";
 import { Paper, Typography, Tabs, Tab } from "@mui/material";
 import { Box, keyframes } from "@mui/system";
 import dayjs from "dayjs";
@@ -58,6 +59,7 @@ type CommentsProps = {
     type: string,
     nodeId?: string,
   ) => void;
+  appName: string;
 };
 
 const notificationTypes: { [key: string]: string } = {
@@ -71,10 +73,16 @@ export const Notifications = ({
   notifications,
   openNotification,
   user,
+  appName,
 }: CommentsProps) => {
   const db = getFirestore();
   const [activeTab, setActiveTab] = useState<number>(0);
-  const [readNotifications, setReadNotifications] = useState<any>([]);
+  const [allRead, setReadNotifications] = useState<any>([]);
+  const readNotifications = useOntologyNotifications(
+    allRead,
+    appName,
+    activeTab === 1,
+  );
 
   // const unreadNotifications = notifications.filter(
   //   (notification) => !notification.seen

@@ -54,7 +54,7 @@ export const Emoticons = ({
         display: "flex",
         flexWrap: "wrap",
         alignItems: "center",
-        gap: "5px",
+        gap: "4px",
       }}
     >
       {Object.entries(reactionsMap).map(
@@ -95,10 +95,11 @@ export const Emoticons = ({
                     theme.palette.mode === "dark"
                       ? "rgba(255,255,255,0.9)"
                       : "#334966",
-                  fontSize: "14px",
+                  fontSize: "12.5px",
+                  lineHeight: 1.6,
                   fontWeight: 600,
                   minWidth: "0",
-                  padding: "1px 10px",
+                  padding: "1px 8px",
                   borderRadius: "999px",
                   border: reactedByCurrentUser
                     ? "1px solid rgba(255, 153, 84, 0.75)"

@@ -74,7 +74,6 @@ import {
   useTheme,
 } from "@mui/material";
 import {
-  Timestamp,
   collection,
   doc,
   documentId,
@@ -83,10 +82,14 @@ import {
   onSnapshot,
   query,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
 } from "firebase/firestore";
+import { useRecordActivity } from "@components/lib/hooks/useRecordActivity";
+import {
+  useNodeToOpen,
+  type OpenNodeError,
+} from "@components/lib/hooks/useNodeToOpen";
 import Fuse from "fuse.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 // import markdownContent from "../components/OntologyComponents/Markdown-Here-Cheatsheet.md";
@@ -279,7 +282,6 @@ const Ontology = ({
   }>({});
   const [multipleOntologyPaths, setMultipleOntologyPaths] = useState<any>({});
   const columnResizerRef = useRef<any>();
-  const [lastUpdate, setLastUpdate] = useState<number | null>(null);
 
   const [selectedDiffNode, setSelectedDiffNode] = useState<NodeChange | null>(
     null,
@@ -342,8 +344,13 @@ const Ontology = ({
   const outlineWantedIdRef = useRef<string | null>(null);
   const [isLoadingNodeDetails, setIsLoadingNodeDetails] = useState(false);
   const [navigationError, setNavigationError] = useState<{
-    type: "not-found" | "wrong-app";
+    type: OpenNodeError;
+    nodeId: string;
   } | null>(null);
+  const { read: readNodeToOpen, supersede: supersedeNodeRead } = useNodeToOpen(
+    db,
+    appName,
+  );
 
   const [scrollTrigger, setScrollTrigger] = useState(false);
   const [enableEdit, setEnableEdit] = useState(false);
@@ -1724,6 +1731,9 @@ const Ontology = ({
     // To work for user changing app name in url
     if (isAppSwitch) {
       isSwitchingAppRef.current = true;
+      // The other ontology's node is no longer being read (useNodeToOpen).
+      setIsLoadingNodeDetails(false);
+      setNavigationError(null);
     }
 
     const loadNode = async () => {
@@ -1875,6 +1885,25 @@ const Ontology = ({
 
   // Callback function to add a new node to the database
 
+  // Reads the rest of a node that is already shown by its title. Nothing is
+  // done when the user has opened another node since: a slow answer must not
+  // replace that node, or put an error over it.
+  const finishOpening = useCallback(
+    async (nodeId: string) => {
+      setOpeningNodeId(null);
+      const result = await readNodeToOpen(nodeId);
+      if (!result) return;
+      setIsLoadingNodeDetails(false);
+      if (currentVisibleNodeRef.current?.id !== nodeId) return;
+      if (result.error) {
+        setNavigationError({ type: result.error, nodeId });
+      } else if (!result.node.category) {
+        setCurrentVisibleNode(result.node);
+      }
+    },
+    [readNodeToOpen],
+  );
+
   // Define a callback function to handle the opening of the ontology DAGRE view.
   const onOpenNodeDagre = useCallback(
     async (nodeId: string, nodeTitle?: string) => {
@@ -1915,24 +1944,19 @@ const Ontology = ({
 
       // If node wasn't in cache, fetch it in background
       if (needsFetch) {
-        try {
-          const fullNode = await fetchSingleNode(db, nodeId, appName);
-          if (fullNode && !fullNode.category) {
-            setCurrentVisibleNode(fullNode);
-            setIsLoadingNodeDetails(false);
-          } else if (!fullNode) {
-            setIsLoadingNodeDetails(false);
-            setNavigationError({ type: "not-found" });
-          } else {
-            setIsLoadingNodeDetails(false);
-          }
-        } catch {
-          setIsLoadingNodeDetails(false);
-          setNavigationError({ type: "not-found" });
-        }
+        await finishOpening(nodeId);
+      } else {
+        supersedeNodeRead();
       }
     },
-    [relatedNodes, db, user, appName, publicMode],
+    [
+      relatedNodes,
+      user,
+      appName,
+      publicMode,
+      finishOpening,
+      supersedeNodeRead,
+    ],
   );
 
   // Function to handle opening node tree
@@ -1984,24 +2008,19 @@ const Ontology = ({
 
       // If node wasn't in cache, fetch it in background
       if (needsFetch) {
-        try {
-          const fullNode = await fetchSingleNode(db, nodeId, appName);
-          if (fullNode && !fullNode.category) {
-            setCurrentVisibleNode(fullNode);
-            setIsLoadingNodeDetails(false);
-          } else if (!fullNode) {
-            setIsLoadingNodeDetails(false);
-            setNavigationError({ type: "not-found" });
-          } else {
-            setIsLoadingNodeDetails(false);
-          }
-        } catch {
-          setIsLoadingNodeDetails(false);
-          setNavigationError({ type: "not-found" });
-        }
+        await finishOpening(nodeId);
+      } else {
+        supersedeNodeRead();
       }
     },
-    [relatedNodes, db, user, appName, publicMode],
+    [
+      relatedNodes,
+      user,
+      appName,
+      publicMode,
+      finishOpening,
+      supersedeNodeRead,
+    ],
   );
 
   // Function to retrieve main specializations from tree visualization data
@@ -2073,26 +2092,31 @@ const Ontology = ({
 
       // Get the node from cache or fetch it
       let node: INode | null = relatedNodes[nodeId] || null;
-      let errorType: "not-found" | "wrong-app" | null = null;
+      let errorType: OpenNodeError | null = null;
 
       if (!node) {
         setOpeningNodeId(nodeId);
         try {
-          node = await fetchSingleNode(db, nodeId, appName);
+          const result = await readNodeToOpen(nodeId);
+          // The user has opened another node since.
+          if (!result) return;
+          node = result.node ?? null;
+          errorType = result.error ?? null;
         } finally {
           // A later navigation may be waiting on its own node by now.
           setOpeningNodeId((prev) => (prev === nodeId ? null : prev));
         }
-        errorType = "not-found"; // set error type
       } else {
+        supersedeNodeRead();
+        setOpeningNodeId(null);
         // Validate if cached node belongs to this app
         if (node.appName !== appName) {
           errorType = "wrong-app"; // set error type
           node = null;
-        } else {
         }
       }
 
+      setIsLoadingNodeDetails(false);
       if (node) {
         setNavigationError(null);
         setCurrentVisibleNode(node);
@@ -2103,6 +2127,7 @@ const Ontology = ({
         lastHashSetRef.current = window.location.hash;
         setNavigationError({
           type: errorType || "not-found",
+          nodeId,
         });
       }
     },
@@ -2116,6 +2141,8 @@ const Ontology = ({
       appName,
       currentVisibleNode,
       clearTitleHighlight,
+      readNodeToOpen,
+      supersedeNodeRead,
     ],
   );
 
@@ -2194,30 +2221,13 @@ const Ontology = ({
     [navigateToNode, publicMode],
   );
 
-  useEffect(() => {
-    if (process.env.NODE_ENV === "development") return;
-    const handleUserActivity = () => {
-      const currentTime = Date.now();
-
-      if (user && !publicMode && user?.uname !== "ouhrac") {
-        const timeSinceLastUpdate =
-          lastUpdate !== null ? currentTime - lastUpdate || 0 : 60001;
-        if (timeSinceLastUpdate >= 60000) {
-          const userDocRef = doc(collection(db, USERS), user.uname);
-          updateDoc(userDocRef, {
-            lastInteracted: Timestamp.now(),
-          });
-          setLastUpdate(currentTime);
-        }
-      }
-    };
-    handleUserActivity();
-    window.addEventListener("click", handleUserActivity);
-
-    return () => {
-      window.removeEventListener("click", handleUserActivity);
-    };
-  }, [user, lastUpdate, db]);
+  useRecordActivity(
+    process.env.NODE_ENV === "development" ||
+      publicMode ||
+      user?.uname === "ouhrac"
+      ? null
+      : user?.uname,
+  );
 
   useEffect(() => {
     const MAX_SESSION_HOURS = 8;
@@ -3214,6 +3224,7 @@ const Ontology = ({
                   setNavigationError(null);
                   window.history.back();
                 }}
+                onRetry={() => navigateToNode(navigationError.nodeId)}
               />
             )}
             {currentVisibleNode &&

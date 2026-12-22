@@ -63,6 +63,7 @@ import ClearIcon from "@mui/icons-material/Clear";
 import { Notifications } from "@components/components/Chat/Notifications";
 import { chatChange } from "@components/client/firestore/messages.firestore";
 import { INotification } from "@components/types/IChat";
+import { useOntologyNotifications } from "@components/lib/hooks/useOntologyNotifications";
 import {
   createNewNode,
   diffCollections,
@@ -205,7 +206,8 @@ const ToolbarSidebar = ({
   const db = getFirestore();
   const [{ isAuthenticated }] = useAuth();
   const [handleThemeSwitch] = useThemeChange();
-  const [notifications, setNotifications] = useState<INotification[]>([]);
+  const [allNotifications, setNotifications] = useState<INotification[]>([]);
+  const notifications = useOntologyNotifications(allNotifications, appName);
   const [openLogsFor, setOpenLogsFor] = useState<{
     uname: string;
     imageUrl: string;
@@ -219,6 +221,7 @@ const ToolbarSidebar = ({
   const [profileImage, setProfileImage] = useState("");
   const isProfileMenuOpen = Boolean(profileMenuOpen);
   const [activeUsers, setActiveUsers] = useState<any>({});
+  const [usersLoaded, setUsersLoaded] = useState(false);
   const [previousNodeId, setPreviousNodeId] = useState("");
 
   const [isLoadingCopilot, setIsLoadingCopilot] = useState(false);
@@ -1011,52 +1014,65 @@ const ToolbarSidebar = ({
         }
       }, 500);
     },
-    [db, user],
+    [db, user, navigateToNode, setActiveSidebar, setSelectedChatTab],
   );
 
   useEffect(() => {
     const usersQuery = query(collection(db, "users"));
-    const unsubscribe = onSnapshot(usersQuery, (snapshot) => {
-      setActiveUsers((prevUsersNodesViews: any) => {
-        const updatedUsersData = { ...prevUsersNodesViews };
+    // The first snapshot can hold only this user's own document, with nothing
+    // but what the page has just written to it: no name or picture. The list
+    // waits for the server's answer, which includeMetadataChanges reports even
+    // when it changes no document.
+    const unsubscribe = onSnapshot(
+      usersQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        if (!snapshot.metadata.fromCache) setUsersLoaded(true);
+        if (!snapshot.docChanges().length) return;
+        setActiveUsers((prevUsersNodesViews: any) => {
+          const updatedUsersData = { ...prevUsersNodesViews };
 
-        snapshot.docChanges().forEach((change) => {
-          const doc = change.doc;
-          const userId = doc.id;
-          const data = doc.data();
-          const currentNodeInfo = data.currentNode?.[appName];
-          const currentNodeId = currentNodeInfo?.id;
+          snapshot.docChanges().forEach((change) => {
+            const doc = change.doc;
+            const userId = doc.id;
+            // Until the server confirms the time of this user's own activity,
+            // it would be null.
+            const data = doc.data({ serverTimestamps: "estimate" });
+            const currentNodeInfo = data.currentNode?.[appName];
+            const currentNodeId = currentNodeInfo?.id;
 
-          if (change.type === "added" || change.type === "modified") {
-            updatedUsersData[userId] = {
-              // Preserve existing data to prevent data mismatch
-              ...updatedUsersData[userId],
-              node: {
-                title:
-                  currentNodeInfo?.title ||
-                  relatedNodes[currentNodeId]?.title ||
-                  "",
-                id: currentNodeId,
-              },
-              imageUrl: data.imageUrl,
-              fName: data.fName,
-              lName: data.lName,
-              lastInteracted: data.lastInteracted,
-              lasChangeMadeAt: data.lasChangeMadeAt,
-              uname: userId,
-              reputations: data?.reputations || 0,
-            };
-          } else if (change.type === "removed") {
-            delete updatedUsersData[userId];
-          }
+            if (change.type === "added" || change.type === "modified") {
+              updatedUsersData[userId] = {
+                // Preserve existing data to prevent data mismatch
+                ...updatedUsersData[userId],
+                node: {
+                  title: currentNodeInfo?.title || "",
+                  id: currentNodeId,
+                },
+                imageUrl: data.imageUrl,
+                fName: data.fName,
+                lName: data.lName,
+                lastInteracted: data.lastInteracted,
+                lasChangeMadeAt: data.lasChangeMadeAt,
+                uname: userId,
+                reputations: data?.reputations || 0,
+              };
+            } else if (change.type === "removed") {
+              delete updatedUsersData[userId];
+            }
+          });
+
+          return updatedUsersData;
         });
-
-        return updatedUsersData;
-      });
-    });
+      },
+      (error) => {
+        console.error(error);
+        setUsersLoaded(true);
+      },
+    );
 
     return () => unsubscribe();
-  }, [relatedNodes]);
+  }, [db, appName]);
 
   const displayUserLogs = useCallback(
     (user: {
@@ -1692,6 +1708,7 @@ const ToolbarSidebar = ({
             user={user}
             notifications={notifications}
             openNotification={openNotification}
+            appName={appName}
           />
         );
       case "search":
@@ -1895,6 +1912,8 @@ const ToolbarSidebar = ({
         return "";
     }
   }, [activeSidebar]);
+  const isChatPanel =
+    activeSidebar === "chat" || activeSidebar === "chat-discussion";
   return (
     <Box
       ref={toolbarRef}
@@ -1943,7 +1962,7 @@ const ToolbarSidebar = ({
               justifyContent: "space-between",
               alignItems: "center",
               textAlign: "center",
-              mb: 2,
+              mb: isChatPanel ? 0.5 : 2,
               px: "11px",
               flexShrink: 0,
             }}
@@ -1989,7 +2008,13 @@ const ToolbarSidebar = ({
                   pl: "5px",
                 }}
               >
-                <Typography sx={{ fontSize: "29px", color: "gray", pt: "7px" }}>
+                <Typography
+                  sx={
+                    isChatPanel
+                      ? { fontSize: "20px", fontWeight: 600, pt: "7px" }
+                      : { fontSize: "29px", color: "gray", pt: "7px" }
+                  }
+                >
                   {getHeaderTitle}
                 </Typography>
 
@@ -2276,6 +2301,14 @@ const ToolbarSidebar = ({
                     width: "26px",
                     height: "26px",
                     p: 3,
+                    ...(isChatPanel && {
+                      width: "32px",
+                      height: "32px",
+                      p: 0,
+                      color: "text.secondary",
+                      backgroundColor: "transparent",
+                      "&:hover": { backgroundColor: "action.hover" },
+                    }),
                   }}
                 >
                   <ClearIcon sx={{ fontSize: "18px" }} />
@@ -2495,6 +2528,7 @@ const ToolbarSidebar = ({
             handleExpand={handleExpandSidebar}
             fullVersion={hovered}
             activeUsers={activeUsers}
+            loading={!usersLoaded}
             currentUser={user}
           />
         </>

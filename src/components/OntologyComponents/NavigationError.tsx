@@ -1,13 +1,15 @@
 import { Box, Button, Paper, Typography, useTheme } from "@mui/material";
 
 type NavigationErrorProps = {
-  type: "not-found" | "wrong-app";
+  type: "not-found" | "wrong-app" | "failed";
   onGoBack: () => void;
+  onRetry: () => void;
 };
 
 const NavigationError = ({
   type,
   onGoBack,
+  onRetry,
 }: NavigationErrorProps) => {
   const theme = useTheme();
 
@@ -17,6 +19,8 @@ const NavigationError = ({
         return "Node Not Found";
       case "wrong-app":
         return "Wrong Ontology";
+      case "failed":
+        return "Couldn't Load This Node";
       default:
         return "Error";
     }
@@ -28,6 +32,8 @@ const NavigationError = ({
         return "This node doesn't exist in the current ontology.";
       case "wrong-app":
         return `This node belongs to a different ontology.`;
+      case "failed":
+        return "The connection may have dropped. Please try again.";
       default:
         return "An error occurred while loading this node.";
     }
@@ -59,7 +65,7 @@ const NavigationError = ({
       </Typography>
       <Button
         variant="contained"
-        onClick={onGoBack}
+        onClick={type === "failed" ? onRetry : onGoBack}
         sx={{
           borderRadius: "10px",
           textTransform: "none",
@@ -68,7 +74,7 @@ const NavigationError = ({
           fontSize: "16px",
         }}
       >
-        Go Back
+        {type === "failed" ? "Try Again" : "Go Back"}
       </Button>
     </Box>
   );

@@ -37,8 +37,10 @@ type ChatInputProps = {
   consultant?: boolean;
 };
 
-/** Minimum textarea height when empty (composer feels tappable, matches ~3 lines). */
-const CHAT_INPUT_TEXT_MIN_HEIGHT_PX = 96;
+/** The text area starts at one line and grows with the text, then scrolls. */
+const CHAT_INPUT_MAX_ROWS = 8;
+/** The consultant's text area, which starts at about three lines. */
+const CONSULTANT_TEXT_MIN_HEIGHT_PX = 96;
 
 const MENTION_POPPER_Z = 12_000;
 
@@ -120,8 +122,8 @@ const ChatInput = ({
     },
   };
 
-  const textAreaMinHeight = `${CHAT_INPUT_TEXT_MIN_HEIGHT_PX}px`;
-  const inputPad = "16px 20px 8px";
+  const textAreaMinHeight = `${CONSULTANT_TEXT_MIN_HEIGHT_PX}px`;
+  const inputPad = "12px 14px 4px";
 
   const syncMentionPopper = useCallback(
     (plain: string, caret: number) => {
@@ -365,17 +367,15 @@ const ChatInput = ({
     <Box
       sx={[
         {
-          borderRadius: "26px",
+          borderRadius: "16px",
           border: (t) =>
             t.palette.mode === "dark"
               ? "1px solid rgba(255, 255, 255, 0.12)"
-              : "1px solid gray",
+              : "1px solid rgba(18, 30, 60, 0.18)",
           backgroundColor: (t) =>
-            t.palette.mode === "dark" ? "#333333" : "#e8e8ed",
-          boxShadow: (t) =>
-            t.palette.mode === "dark"
-              ? "0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 8px 24px rgba(0, 0, 0, 0.18)"
-              : "0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 4px 18px rgba(0, 0, 0, 0.06)",
+            t.palette.mode === "dark" ? "#26272b" : "#ffffff",
+          transition: "border-color 0.15s ease",
+          "&:focus-within": { borderColor: "#E68A4D" },
           pb: 0,
           overflow: "hidden",
           position: "relative",
@@ -416,8 +416,8 @@ const ChatInput = ({
             "& .MuiInputBase-input::placeholder": {
               color:
                 theme.palette.mode === "dark"
-                  ? "rgba(245, 245, 247, 0.45)"
-                  : "rgba(29, 29, 31, 0.35)",
+                  ? "rgba(245, 245, 247, 0.55)"
+                  : "rgba(29, 29, 31, 0.6)",
               opacity: 1,
             },
           }}
@@ -428,6 +428,7 @@ const ChatInput = ({
             id="comment-mention"
             className="comment-input"
             multiline
+            maxRows={CHAT_INPUT_MAX_ROWS}
             fullWidth
             variant="standard"
             placeholder={placeholder}
@@ -449,23 +450,18 @@ const ChatInput = ({
                   padding: inputPad,
                   fontFamily: inputFont,
                   color: isDark ? "#f5f5f7" : "#1d1d1f",
-                  minHeight: textAreaMinHeight,
                   boxSizing: "border-box",
                 },
               },
             }}
             sx={{
-              "& .MuiInputBase-inputMultiline": {
-                minHeight: textAreaMinHeight,
-                boxSizing: "border-box",
-              },
               "& .MuiInputBase-input::placeholder": {
                 color: isDark
-                  ? "rgba(245, 245, 247, 0.45)"
-                  : "rgba(29, 29, 31, 0.35)",
+                  ? "rgba(245, 245, 247, 0.55)"
+                  : "rgba(29, 29, 31, 0.6)",
                 WebkitTextFillColor: isDark
-                  ? "rgba(245, 245, 247, 0.45)"
-                  : "rgba(29, 29, 31, 0.35)",
+                  ? "rgba(245, 245, 247, 0.55)"
+                  : "rgba(29, 29, 31, 0.6)",
                 opacity: 1,
               },
             }}

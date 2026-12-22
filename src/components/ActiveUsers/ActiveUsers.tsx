@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   Link,
+  Skeleton,
   Tooltip,
   Typography,
   useTheme,
@@ -11,6 +12,10 @@ import {
 import React, { useMemo } from "react";
 import OptimizedAvatar from "../Chat/OptimizedAvatar";
 import { SCROLL_BAR_STYLE } from "@components/lib/CONSTANTS";
+import { useNow } from "@components/lib/hooks/useNow";
+
+const RECHECK_ONLINE_MS = 30_000;
+const SKELETON_COUNT = 8;
 
 const ActiveUsers = ({
   nodes,
@@ -20,6 +25,7 @@ const ActiveUsers = ({
   fullVersion,
   activeUsers,
   currentUser,
+  loading = false,
 }: {
   nodes: any;
   displayUserLogs: any;
@@ -28,8 +34,12 @@ const ActiveUsers = ({
   fullVersion: any;
   activeUsers: any;
   currentUser: any;
+  /** Until the users are read, circles stand in for them. */
+  loading?: boolean;
 }) => {
   const theme = useTheme();
+  // People go offline as time passes, with nothing in activeUsers changing.
+  const now = useNow(RECHECK_ONLINE_MS);
 
   const viewProfileLogs = (e: any) => {
     const userName = e.currentTarget.id;
@@ -55,13 +65,19 @@ const ActiveUsers = ({
       .map((u: any) => {
         const isCurrent =
           currentUser?.uname && u.uname && currentUser.uname === u.uname;
-        const online = isCurrent || isOnline(u.lastInteracted);
+        const online = isCurrent || isOnline(u.lastInteracted, now);
         return {
           ...u,
           online,
+          activity: online
+            ? "Active now"
+            : u.lastInteracted
+              ? `Away · active ${timeAgo(u.lastInteracted, now)}`
+              : "Away",
+          nodeTitle: u.node.title || nodes?.[u.node.id]?.title || "",
         };
       });
-  }, [activeUsers]);
+  }, [activeUsers, currentUser?.uname, nodes, now]);
 
   return (
     <Box
@@ -79,7 +95,23 @@ const ActiveUsers = ({
         msOverflowStyle: "none",
       }}
     >
-      {userList.map((u: any) => (
+      {loading &&
+        Array.from({ length: SKELETON_COUNT }, (_, index) => (
+          // The same box as a user's button, so nothing moves when they load.
+          <Box
+            key={index}
+            data-testid="user-skeleton"
+            sx={{
+              display: "flex",
+              flexShrink: 0,
+              justifyContent: fullVersion ? "flex-start" : "center",
+              p: "6px 8px",
+            }}
+          >
+            <Skeleton variant="circular" width={30} height={30} />
+          </Box>
+        ))}
+      {(loading ? [] : userList).map((u: any) => (
         <Tooltip
           key={`${u.uname}`}
           placement="left"
@@ -148,13 +180,13 @@ const ActiveUsers = ({
                       variant="caption"
                       sx={{ color: "text.secondary", fontWeight: 500 }}
                     >
-                      {u.online ? "Online" : "Away"}
+                      {u.activity}
                     </Typography>
                   </Box>
                 </Box>
               </Box>
 
-              {u.node.id && u.node.title && (
+              {u.node.id && u.nodeTitle && (
                 <Box
                   sx={{
                     p: 2,
@@ -203,17 +235,8 @@ const ActiveUsers = ({
                       },
                     }}
                   >
-                    {u.node.title}
+                    {u.nodeTitle}
                   </Link>
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      color: "text.secondary",
-                      fontSize: "11px",
-                    }}
-                  >
-                    {timeAgo(u.lastInteracted)}
-                  </Typography>
                 </Box>
               )}
             </Box>
