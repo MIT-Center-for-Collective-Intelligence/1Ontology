@@ -233,6 +233,26 @@ test("asks for a fresh token when the server wants one, and stops when refused",
   );
 });
 
+test("renews a refused token once, then stops instead of asking again and again", async () => {
+  render(<YjsEditorWrapper {...props} />);
+  const provider = providers[0];
+  await waitFor(() => expect(provider.connect).toHaveBeenCalled());
+  getIdToken.mockResolvedValueOnce("token-2");
+  act(() => provider.emit("connection-close", { code: 4401 }));
+  await waitFor(() => expect(provider.params.token).toBe("token-2"));
+  // it reconnects with the new token, not the refused one
+  expect(provider.connect).toHaveBeenCalledTimes(2);
+  const forced = () => getIdToken.mock.calls.filter(([f]) => f === true);
+  expect(forced()).toHaveLength(1);
+
+  act(() => provider.emit("connection-close", { code: 4401 }));
+  expect(provider.shouldConnect).toBe(false);
+  expect(forced()).toHaveLength(1);
+  expect(screen.getByTestId("collab-status")).toHaveTextContent(
+    "Your sign-in has expired",
+  );
+});
+
 test("a new token from Firebase is used for the next connection", async () => {
   render(<YjsEditorWrapper {...props} />);
   const provider = providers[0];

@@ -78,7 +78,6 @@ import {
   collection,
   doc,
   documentId,
-  getDocs,
   getFirestore,
   limit,
   onSnapshot,
@@ -147,20 +146,17 @@ import { getAuth } from "firebase/auth";
 import FullPageLogoLoading from "@components/components/layouts/FullPageLogoLoading";
 
 import {
-  filterTreeForTargetNode,
-  expandEllipsisNode,
-} from "@components/lib/utils/treeFiltering";
-import {
   batchGetNodesByIds,
   buildPathTreeWithSiblings,
   collectOutlineSiblingIds,
   collectSpecializationChildIds,
+  listedChildCount,
+  listedChildrenKey,
   mapTreeAtId,
   mergePreservedSubtrees,
   nodeHasNonEmptySpecializations,
   prepareNodesForOutline,
-  replaceSpineWithOneLevel,
-  replaceWithOneLevel,
+  replaceRowWithOneLevel,
   resolvePathIds,
 } from "@components/lib/utils/loadOutlineFromPathIds";
 import {
@@ -171,6 +167,13 @@ import {
   fetchRootNode,
   fetchSingleNode,
 } from "@components/lib/utils/ontology.helpers";
+import { parentIdsFromGeneralizations } from "@components/lib/utils/derivedNavigation";
+import {
+  OutlineChildren,
+  fetchOutlineLevel,
+} from "@components/lib/outline/fetchOutline";
+import { withLiveTitles } from "@components/lib/outline/liveTitles";
+import { outlineRowNeedsRead } from "@components/lib/outline/refresh";
 
 const stem = require("wink-porter2-stemmer");
 const tokenizer = require("wink-tokenizer");
@@ -190,8 +193,25 @@ export const tokenize = (str: string) => {
   return tokens;
 };
 
-/** A node and its children's documents, as its outline row shows them. */
-type OutlineChildren = { full: INode; childDocs: Record<string, INode> };
+/** What the outline of the open node is built from: its place in the tree,
+ * its title and the children it lists (added, removed, swapped, reordered or
+ * moved to another collection). Its snapshot changes with every edit to the
+ * node, and the rest of it is not in the outline, so a change to the rest
+ * does not build the outline again. */
+const outlineSourceOf = (node: INode | null): string =>
+  node
+    ? JSON.stringify([
+        node.id,
+        node.appName,
+        node.pathIds || [],
+        node.primaryParentId || "",
+        parentIdsFromGeneralizations(node.generalizations),
+        node.title,
+        listedChildCount(node),
+        listedChildrenKey(node),
+        !!(node as any)._isMinimal,
+      ])
+    : "";
 
 /** How long children read ahead for an outline row are kept. */
 const OUTLINE_PREFETCH_TTL_MS = 60_000;
@@ -463,26 +483,98 @@ const Ontology = ({
     [db, relatedNodes, appName],
   );
 
+  // The open node, for the outline's load: the load runs when what the
+  // outline is built from changes (outlineSourceOf), not on every snapshot.
+  const currentVisibleNodeRef = useRef(currentVisibleNode);
+  currentVisibleNodeRef.current = currentVisibleNode;
+  const outlineSource = useMemo(
+    () => outlineSourceOf(currentVisibleNode),
+    [currentVisibleNode],
+  );
+  // Each load of the outline, so that one which ends after a newer one began
+  // is dropped, for the same node too.
+  const outlineLoadSeqRef = useRef(0);
+  // When each node's children were last read into the outline, by node id,
+  // and the nodes on the path to the open node: refreshOutlineChildren.
+  const outlineReadAtRef = useRef(new Map<string, number>());
+  const outlinePathIdsRef = useRef<ReadonlySet<string>>(new Set());
+
+  // The ontology's roots, listened to once for each ontology rather than
+  // queried again on every navigation. A listener that fails is dropped, and
+  // the next load starts another.
+  const rootsRef = useRef<{
+    appName: string;
+    roots: INode[] | null;
+    ready: Promise<void>;
+    stop: () => void;
+  } | null>(null);
+  useEffect(
+    () => () => {
+      rootsRef.current?.stop();
+      rootsRef.current = null;
+    },
+    [appName],
+  );
+  const readRoots = useCallback(async (): Promise<INode[]> => {
+    let entry = rootsRef.current;
+    if (!entry || entry.appName !== appName) {
+      entry?.stop();
+      const created = {
+        appName,
+        roots: null as INode[] | null,
+        ready: Promise.resolve(),
+        stop: () => {},
+      };
+      created.ready = new Promise<void>((resolve, reject) => {
+        created.stop = onSnapshot(
+          query(
+            collection(db, NODES),
+            where("root", "==", true),
+            where("appName", "==", appName),
+            where("deleted", "==", false),
+          ),
+          (snap) => {
+            created.roots = snap.docs.map(
+              (d) => ({ id: d.id, ...d.data() }) as INode,
+            );
+            resolve();
+          },
+          (error) => {
+            if (rootsRef.current === created) rootsRef.current = null;
+            reject(error);
+          },
+        );
+      });
+      rootsRef.current = created;
+      entry = created;
+    }
+    await entry.ready;
+    return entry.roots ?? [];
+  }, [appName, db]);
+
   const loadPathOutline = useCallback(async () => {
     if (hasInstantUpdateRef.current) {
       return;
     }
-    outlineWantedIdRef.current = currentVisibleNode?.id ?? null;
-    if (!currentVisibleNode?.id || currentVisibleNode.appName !== appName) {
+    const focused = currentVisibleNodeRef.current;
+    const seq = ++outlineLoadSeqRef.current;
+    outlineWantedIdRef.current = focused?.id ?? null;
+    if (!focused?.id || focused.appName !== appName) {
       setCurrentNodeTreeData([]);
       setPathOutlineMessage(null);
       setIsLoadingOutline(false);
-      setOutlineSettledId(currentVisibleNode?.id ?? null);
+      setOutlineSettledId(focused?.id ?? null);
       return;
     }
-    if ((currentVisibleNode as any)._isMinimal) {
+    if ((focused as any)._isMinimal) {
       // Its outline loads once the full node is read.
       setIsLoadingOutline(false);
       return;
     }
     setIsLoadingOutline(true);
-    const focused = currentVisibleNode;
-    const isStale = () => outlineWantedIdRef.current !== focused.id;
+    const isStale = () =>
+      outlineWantedIdRef.current !== focused.id ||
+      outlineLoadSeqRef.current !== seq;
     /*     if (!focused.pathIds?.length && !focused.primaryParentId) {
       setPathOutlineMessage("No root path found");
     } else {
@@ -523,17 +615,7 @@ const Ontology = ({
 
       // If the ontology has multiple roots, show them all at top level.
       // Only the canonical path root is expanded; other roots are collapsed but expandable.
-      const rootsSnap = await getDocs(
-        query(
-          collection(db, NODES),
-          where("root", "==", true),
-          where("appName", "==", appName),
-          where("deleted", "==", false),
-        ),
-      );
-      const rootNodes: INode[] = rootsSnap.docs.map(
-        (d) => ({ id: d.id, ...d.data() }) as INode,
-      );
+      const rootNodes = await readRoots();
       const pathRootId = pathIds[0];
       const otherRoots = rootNodes
         .filter((r) => r.id !== pathRootId)
@@ -548,6 +630,7 @@ const Ontology = ({
             children: hasKids ? [] : undefined,
             hasUnresolvedChildren: hasKids,
             outlineLoadChildren: hasKids,
+            ...(hasKids && { childCount: listedChildCount(r) }),
           } as TreeData;
         });
 
@@ -557,8 +640,10 @@ const Ontology = ({
         return;
       }
       const tree = [...pathTree, ...otherRoots];
-      const filtered = filterTreeForTargetNode(tree, focused.id);
-      setCurrentNodeTreeData((prev) => mergePreservedSubtrees(filtered, prev));
+      setCurrentNodeTreeData((prev) => mergePreservedSubtrees(tree, prev));
+      outlinePathIdsRef.current = new Set(pathIds);
+      const readAt = Date.now();
+      for (const id of pathIds) outlineReadAtRef.current.set(id, readAt);
     } catch {
       if (!isStale()) setCurrentNodeTreeData([]);
     } finally {
@@ -567,7 +652,7 @@ const Ontology = ({
         setOutlineSettledId(focused.id);
       }
     }
-  }, [appName, currentVisibleNode, db]);
+  }, [appName, db, readRoots]);
 
   // The node the outline is on its way to: one the page is still reading, or
   // the open one until its outline loads. Null when there is nothing to wait
@@ -589,6 +674,7 @@ const Ontology = ({
   );
   useEffect(() => {
     outlineChildrenRef.current.clear();
+    outlineReadAtRef.current.clear();
   }, [appName]);
 
   const readOutlineChildren = useCallback(
@@ -597,6 +683,15 @@ const Ontology = ({
       const hit = cache.get(nodeId);
       if (hit && Date.now() - hit.at < OUTLINE_PREFETCH_TTL_MS) return hit.read;
       const read = (async (): Promise<OutlineChildren | null> => {
+        // Through the server when signed in: it sends only what the rows are
+        // built from, not each child's whole document. A public visitor, or a
+        // failed request, reads Firestore here instead.
+        try {
+          const level = await fetchOutlineLevel(appName, nodeId);
+          if (level) return level;
+        } catch (error) {
+          console.warn("Reading the outline from the server failed", error);
+        }
         const full = await fetchSingleNode(db, nodeId, appName);
         if (!full) return null;
         // Unclassified buckets omit most children from stored specializations;
@@ -627,18 +722,20 @@ const Ontology = ({
     [readOutlineChildren],
   );
 
-  const handleOutlineNodeOpen = useCallback(
-    async (apiNode: { data: TreeData }) => {
-      const d = apiNode.data;
-      if (!d.outlineSpineOnly && !d.outlineLoadChildren) {
-        return;
-      }
+  // Reads a lazy row's children into the tree and opens it, if it has any.
+  // Used by both the outline row and the graph node, so they share one read.
+  const loadNodeChildren = useCallback(
+    async (d: {
+      id: string;
+      nodeId: string;
+      outlineSpineOnly?: boolean;
+      outlineLoadChildren?: boolean;
+    }): Promise<boolean> => {
+      if (!d.outlineSpineOnly && !d.outlineLoadChildren) return true;
       const loaded = await readOutlineChildren(d.nodeId);
       // Used once: a later read of this node gets it fresh.
       outlineChildrenRef.current.delete(d.nodeId);
-      if (!loaded) {
-        return;
-      }
+      if (!loaded) return false;
       const { full, childDocs } = loaded;
       // Unclassified buckets omit most children from stored specializations;
       // never try to materialize tens of thousands of outline rows.
@@ -651,22 +748,97 @@ const Ontology = ({
             hasUnresolvedChildren: (node.children || []).length > 0,
           })),
         );
-        return;
+        return false;
       }
       // Expand without enumerating the unclassified collection; path injection
       // already placed the focused child there when needed.
       const parent = withoutUnclassifiedBucket(full);
       const merged: Record<string, INode> = { ...childDocs, [full.id]: full };
-      setCurrentNodeTreeData((prev) => {
-        const next = d.outlineSpineOnly
-          ? replaceSpineWithOneLevel(prev, d.id, parent, merged)
-          : replaceWithOneLevel(prev, d.id, parent, merged);
-        return currentVisibleNode
-          ? filterTreeForTargetNode(next, currentVisibleNode.id)
-          : next;
-      });
+      setCurrentNodeTreeData((prev) =>
+        replaceRowWithOneLevel(
+          prev,
+          d.id,
+          d.nodeId,
+          parent,
+          merged,
+          !!d.outlineSpineOnly,
+        ),
+      );
+      outlineReadAtRef.current.set(d.nodeId, Date.now());
+      return true;
     },
-    [currentVisibleNode, readOutlineChildren],
+    [readOutlineChildren, setCurrentNodeTreeData],
+  );
+
+  // A row opened again, in the outline or the graph, whose children were read
+  // more than OUTLINE_PREFETCH_TTL_MS ago: they are read again and the row is
+  // rebuilt in place (keeping the rows opened under it), so that what others
+  // changed in the meantime shows. Not a row on the path to the open node,
+  // which every navigation reads again (and which a rebuild could cut off
+  // from the open node), nor a collection row, which is part of its node's
+  // level. Not while one of the user's own changes is shown ahead of the
+  // database (hasInstantUpdate).
+  const refreshingOutlineRef = useRef(new Set<string>());
+  const refreshOutlineChildren = useCallback(
+    async (d: {
+      id: string;
+      nodeId: string;
+      category?: boolean;
+      isCategory?: boolean;
+      outlineSpineOnly?: boolean;
+      outlineLoadChildren?: boolean;
+    }): Promise<void> => {
+      const due = outlineRowNeedsRead(d, {
+        readAt: outlineReadAtRef.current.get(d.nodeId),
+        now: Date.now(),
+        ttlMs: OUTLINE_PREFETCH_TTL_MS,
+        onPath: outlinePathIdsRef.current.has(d.nodeId),
+      });
+      if (!due) return;
+      const refreshing = refreshingOutlineRef.current;
+      if (refreshing.has(d.nodeId)) return;
+      refreshing.add(d.nodeId);
+      try {
+        // Fresh: not a read made ahead, which can be up to the TTL old.
+        outlineChildrenRef.current.delete(d.nodeId);
+        const loaded = await readOutlineChildren(d.nodeId);
+        outlineChildrenRef.current.delete(d.nodeId);
+        if (!loaded || loaded.full.unclassified) return;
+        if (hasInstantUpdateRef.current) return;
+        const { full, childDocs } = loaded;
+        const parent = withoutUnclassifiedBucket(full);
+        const merged: Record<string, INode> = { ...childDocs, [full.id]: full };
+        setCurrentNodeTreeData((prev) =>
+          replaceRowWithOneLevel(prev, d.id, d.nodeId, parent, merged, false),
+        );
+        outlineReadAtRef.current.set(d.nodeId, Date.now());
+      } catch (error) {
+        console.warn("Reading an outline row again failed", error);
+      } finally {
+        refreshing.delete(d.nodeId);
+      }
+    },
+    [readOutlineChildren, setCurrentNodeTreeData],
+  );
+
+  // The rows of the nodes the page keeps live (the open node and those linked
+  // to it) take their titles from there: a node someone renames is renamed in
+  // the outline and the graph as in the compass.
+  useEffect(() => {
+    setCurrentNodeTreeData((prev) =>
+      withLiveTitles(prev, (nodeId) => {
+        const node = relatedNodes[nodeId];
+        return node && !node.deleted && typeof node.title === "string"
+          ? node.title
+          : undefined;
+      }),
+    );
+  }, [relatedNodes]);
+
+  // False when the row has nothing to show after all: the outline closes it.
+  const handleOutlineNodeOpen = useCallback(
+    (apiNode: { data: TreeData }) => loadNodeChildren(apiNode.data),
+    [loadNodeChildren],
   );
 
   const dynamicUnsubscribeRef = useRef<Map<string, () => void>>(new Map()); // Stores unsubscribe functions for each dynamically added node
@@ -1677,66 +1849,6 @@ const Ontology = ({
 
     window.location.hash = newHash;
   };
-  const initializeExpanded = (ontologyPath: INodePath[]) => {
-    if (!ontologyPath) {
-      return;
-    }
-    const newExpandedSet: Set<string> = new Set();
-
-    const node = relatedNodes[ontologyPath[ontologyPath.length - 1].id];
-    const nodeGeneralizations = node.generalizations[0].nodes;
-
-    const generalizationSet: Set<string> = new Set(
-      nodeGeneralizations.map((g) => g.id),
-    );
-
-    // Initialize the expanded set with the current node's ID
-    newExpandedSet.add(node.id);
-
-    const addGeneralizationsToSet = (id: string, expandedSet: any) => {
-      if (expandedSet.has(id)) return;
-
-      expandedSet.add(id);
-
-      const currentNode = relatedNodes[id];
-
-      if (!currentNode) return;
-
-      if (
-        currentNode &&
-        currentNode.generalizations &&
-        currentNode.generalizations.length > 0
-      ) {
-        const generalizations = currentNode.generalizations[0].nodes;
-
-        currentNode.specializations?.forEach((specialization) => {
-          if (specialization.collectionName !== "main") {
-            specialization.nodes.forEach((spec) => {
-              if (
-                generalizationSet.has(spec.id) ||
-                newExpandedSet.has(spec.id)
-              ) {
-                addGeneralizationsToSet(
-                  `${currentNode.id}-${specialization.collectionName.trim()}`,
-                  expandedSet,
-                );
-              }
-            });
-          }
-        });
-        generalizations.forEach((g) =>
-          addGeneralizationsToSet(g.id, expandedSet),
-        );
-      }
-    };
-    for (let generalization of nodeGeneralizations) {
-      addGeneralizationsToSet(generalization.id, newExpandedSet);
-    }
-    for (let node of ontologyPath) {
-      newExpandedSet.add(node.id);
-    }
-    setExpandedNodes(newExpandedSet);
-  };
 
   useEffect(() => {
     if (!currentVisibleNode?.id) {
@@ -1751,14 +1863,9 @@ const Ontology = ({
       openedANode(currentVisibleNode?.id, currentVisibleNode?.title);
     }
 
-    // Check if this is a root node - if so, skip initializeExpanded to prevent scrolling
-    const isRootNode =
-      currentVisibleNode.category ||
-      (typeof currentVisibleNode.root === "boolean" &&
-        !!currentVisibleNode.root);
-    if (expandedNodes.size === 0 && !isRootNode && !temporary) {
-      initializeExpanded(eachNodePath[currentVisibleNode?.id]);
-    }
+    // The outline and the graph open the rows down to the open node
+    // themselves (useFollowOpenNode, GraphView), in the set of open rows they
+    // share; replacing that set here would close every row the user opened.
     // setOntologyPath(eachOntologyPath[currentVisibleNode?.id]);
 
     updateTheUrl([
@@ -1989,7 +2096,6 @@ const Ontology = ({
       if (node) {
         setNavigationError(null);
         setCurrentVisibleNode(node);
-        initializeExpanded(eachNodePath[nodeId]);
         setSelectedDiffNode(null);
         setScrollTrigger((prev) => !prev);
       } else {
@@ -2006,7 +2112,6 @@ const Ontology = ({
       removedElements,
       relatedNodes,
       db,
-      eachNodePath,
       currentImprovement,
       appName,
       currentVisibleNode,
@@ -2238,25 +2343,13 @@ const Ontology = ({
   };
 
   // Load outline from node.pathIds (batched) or primaryParentId chain; expand loads specializations.
+  // Again only when what it is built from changes (outlineSourceOf).
   useEffect(() => {
     if (hasInstantUpdateRef.current) {
       return;
     }
     void loadPathOutline();
-  }, [
-    currentVisibleNode?.id,
-    currentVisibleNode?.pathIds,
-    currentVisibleNode?.primaryParentId,
-    loadPathOutline,
-  ]);
-
-  // Handler for expanding ellipsis nodes
-  const handleExpandEllipsis = useCallback((ellipsisNodeId: string) => {
-    setCurrentNodeTreeData((prevTree) => {
-      const expandedTree = expandEllipsisNode(prevTree, ellipsisNodeId);
-      return expandedTree;
-    });
-  }, []);
+  }, [outlineSource, loadPathOutline]);
 
   if (!isPageReady) {
     return <FullPageLogoLoading />;
@@ -2617,7 +2710,10 @@ const Ontology = ({
                     nodesWithComments={nodesWithComments}
                     onOutlineNodeOpen={handleOutlineNodeOpen}
                     onOutlineNodePrefetch={prefetchOutlineChildren}
+                    onOutlineNodeRefresh={refreshOutlineChildren}
                     pendingNodeId={outlinePendingNodeId}
+                    expandedNodes={expandedNodes}
+                    setExpandedNodes={setExpandedNodes}
                   />
                 )}
               </>
@@ -3027,11 +3123,13 @@ const Ontology = ({
                       appName={appName}
                       specializationNumsUnder={specializationNumsUnder}
                       onInstantTreeUpdate={handleInstantTreeUpdate}
-                      onExpandEllipsis={handleExpandEllipsis}
                       nodesWithComments={nodesWithComments}
                       onOutlineNodeOpen={handleOutlineNodeOpen}
                       onOutlineNodePrefetch={prefetchOutlineChildren}
+                      onOutlineNodeRefresh={refreshOutlineChildren}
                       pendingNodeId={outlinePendingNodeId}
+                      expandedNodes={expandedNodes}
+                      setExpandedNodes={setExpandedNodes}
                     />
                   )}
                 </Box>
@@ -3042,7 +3140,10 @@ const Ontology = ({
                   setExpandedNodes={setExpandedNodes}
                   expandedNodes={expandedNodes}
                   onOpenNodeDagre={onOpenNodeDagre}
+                  onLoadNodeChildren={loadNodeChildren}
+                  onRefreshNodeChildren={refreshOutlineChildren}
                   currentVisibleNode={currentVisibleNode}
+                  viewKey={appName}
                   oNetTaskColor={ONET_COLOR}
                   maxLabelChars={28}
                   maxFitScale={1}

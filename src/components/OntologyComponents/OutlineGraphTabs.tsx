@@ -20,7 +20,7 @@ const OutlineGraphTabs = ({
     aria-label="Outline or graph"
     sx={{
       mx: "10px",
-      mt: "10px",
+      mt: "8px",
       mb: "10px",
       p: "3px",
       minHeight: 40,

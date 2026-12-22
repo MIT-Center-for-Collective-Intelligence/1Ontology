@@ -15,6 +15,13 @@ import { batchGetNodesByIds } from "@components/lib/utils/loadOutlineFromPathIds
 import { choosePrimaryParentId } from "@components/lib/utils/derivedNavigation";
 import { fetchSingleNode } from "@components/lib/utils/ontology.helpers";
 import { INode } from "@components/types/INode";
+import { ExpiringCache } from "@components/lib/utils/expiringCache";
+import {
+  NODE_CACHE_MAX_ENTRIES,
+  NODE_CACHE_TTL_MS,
+  toBurstSource,
+  type BurstSource,
+} from "@components/lib/utils/sunburstSource";
 
 const INNER_RADIUS = 78;
 const RING_THICKNESS = 76;
@@ -29,15 +36,18 @@ const MAX_SCALE = 8;
 const ZOOM_STEP = 1.25;
 const DRAG_THRESHOLD = 5;
 
-const nodeCache = new Map<string, INode>();
+const nodeCache = new ExpiringCache<BurstSource>(
+  NODE_CACHE_TTL_MS,
+  NODE_CACHE_MAX_ENTRIES,
+);
 const cacheKey = (appName: string, id: string) => `${appName}:${id}`;
 
 const getNodesCached = async (
   db: ReturnType<typeof getFirestore>,
   ids: string[],
   appName: string,
-): Promise<Record<string, INode>> => {
-  const out: Record<string, INode> = {};
+): Promise<Record<string, BurstSource>> => {
+  const out: Record<string, BurstSource> = {};
   const missing: string[] = [];
   for (const id of ids) {
     const hit = nodeCache.get(cacheKey(appName, id));
@@ -47,8 +57,9 @@ const getNodesCached = async (
   if (missing.length > 0) {
     const fetched = await batchGetNodesByIds(db, missing, appName);
     for (const id of Object.keys(fetched)) {
-      nodeCache.set(cacheKey(appName, id), fetched[id]);
-      out[id] = fetched[id];
+      const node = toBurstSource(fetched[id]);
+      nodeCache.set(cacheKey(appName, id), node);
+      out[id] = node;
     }
   }
   return out;
@@ -75,7 +86,7 @@ type Props = {
   zoomPlacement?: "top" | "bottom";
 };
 
-const childIdsOf = (node: INode | undefined): string[] => {
+const childIdsOf = (node: BurstSource | undefined): string[] => {
   if (!node || node.unclassified) return [];
   const ids: string[] = [];
   const seen = new Set<string>();
@@ -293,7 +304,7 @@ const SunburstNav = ({
       setParentId(choosePrimaryParentId(focus.generalizations));
       setLoading(true);
       try {
-        const byId = new Map<string, INode>();
+        const byId = new Map<string, BurstSource>();
         byId.set(focus.id, focus);
         const parentOf = new Map<string, string | null>();
         parentOf.set(focus.id, null);
@@ -321,7 +332,7 @@ const SunburstNav = ({
         const chainPromise = (async () => {
           const chain: Crumb[] = [];
           const seenAncestors = new Set<string>();
-          let cursor: INode | null = focus;
+          let cursor: BurstSource | null = focus;
           let primaryParent: string | null = null;
           while (cursor && !seenAncestors.has(cursor.id) && chain.length < 24) {
             seenAncestors.add(cursor.id);
@@ -333,9 +344,13 @@ const SunburstNav = ({
             if (cursor.id === focus.id) primaryParent = nextId;
             if (!nextId) break;
             const cached = nodeCache.get(cacheKey(appName, nextId));
-            cursor =
-              cached ?? (await fetchSingleNode(db, nextId, appName));
-            if (cursor) nodeCache.set(cacheKey(appName, nextId), cursor);
+            if (cached) {
+              cursor = cached;
+            } else {
+              const read = await fetchSingleNode(db, nextId, appName);
+              cursor = read ? toBurstSource(read) : null;
+              if (cursor) nodeCache.set(cacheKey(appName, nextId), cursor);
+            }
             if (cancelled) return null;
           }
           if (cancelled) return null;

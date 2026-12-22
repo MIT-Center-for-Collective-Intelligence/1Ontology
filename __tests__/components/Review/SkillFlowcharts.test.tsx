@@ -20,14 +20,33 @@ jest.mock("@xyflow/react", () => ({
 // The canvas measures itself, which jsdom cannot do.
 jest.mock("../../../src/components/NodBody/AlgorithmFlowVisualizer", () => ({
   __esModule: true,
-  default: ({ editing, maxHeight, miniMap }: any) => (
-    <div
-      data-testid="canvas"
-      data-editing={String(!!editing)}
-      data-max-height={maxHeight}
-      data-mini-map={String(miniMap)}
-    />
-  ),
+  default: ({ algorithm, editing, maxHeight, miniMap, onTaskSelect }: any) => {
+    const tasks: any[] = [];
+    const walk = (a: any) => {
+      if (a.type === "task") tasks.push(a);
+      (a.sub_activities || []).forEach(walk);
+    };
+    walk(algorithm);
+    return (
+      <div
+        data-testid="canvas"
+        data-editing={String(!!editing)}
+        data-max-height={maxHeight}
+        data-mini-map={String(miniMap)}
+      >
+        {!editing &&
+          tasks.map((task) => (
+            <button
+              key={task.id}
+              type="button"
+              onClick={() => onTaskSelect?.(task)}
+            >
+              {task.name}
+            </button>
+          ))}
+      </div>
+    );
+  },
 }));
 
 const SKILL_MD = [
@@ -111,7 +130,9 @@ describe("the AI-skill flowchart", () => {
       "https://raw.githubusercontent.com/octo/skills/main/autoreview/SKILL.md",
       expect.anything(),
     );
-    expect(await screen.findByText("Reviews pull requests.")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Reviews pull requests."),
+    ).toBeInTheDocument();
     const description = screen
       .getByRole("heading", { name: "Description" })
       .closest("section")!;
@@ -192,7 +213,9 @@ describe("the AI-skill flowchart", () => {
         exit={{ label: "Back to Design Interface", onExit }}
       />,
     );
-    const back = screen.getByRole("button", { name: "Back to Design Interface" });
+    const back = screen.getByRole("button", {
+      name: "Back to Design Interface",
+    });
     fireEvent.click(back);
     expect(onExit).toHaveBeenCalledTimes(1);
     expect(confirm).not.toHaveBeenCalled();
@@ -212,6 +235,33 @@ describe("the AI-skill flowchart", () => {
   it("has no way out where none is given (inside a node's review)", async () => {
     show();
     expect(screen.queryByRole("button", { name: /Back to|Close/ })).toBeNull();
+    await screen.findByText("Reviews pull requests.");
+  });
+
+  it("opens a branch's instruction and approves the flow even when its activity match is unresolved", async () => {
+    const doc = skillDoc();
+    doc.algorithm.sub_activities[1].instruction =
+      "Ask the author for a summary of the change.\nKeep the reply short.";
+    show(doc);
+    fireEvent.click(await screen.findByRole("button", { name: "Say hello" }));
+    const step = screen
+      .getByRole("heading", { name: "Step instruction" })
+      .closest("section")!;
+    expect(within(step).getByTestId("step-instruction")).toHaveTextContent(
+      "Ask the author for a summary of the change.",
+    );
+    expect(within(step).getByTestId("activity-match")).toHaveTextContent(
+      "Activity match unresolved",
+    );
+    expect(step).toHaveTextContent("You can still approve the flow");
+    expect(
+      screen.getByText("2 steps not linked to an activity"),
+    ).toBeInTheDocument();
+    fireEvent.click(within(step).getByRole("button", { name: "Approve flow" }));
+    expect(screen.getByTestId("skill-status")).toHaveTextContent("Accepted");
+    expect(
+      screen.queryByRole("heading", { name: "Step instruction" }),
+    ).not.toBeInTheDocument();
     await screen.findByText("Reviews pull requests.");
   });
 

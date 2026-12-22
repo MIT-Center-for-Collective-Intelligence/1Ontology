@@ -195,6 +195,18 @@ describe("review targets", () => {
     ]);
   });
 
+  it("carries the skill's SkillsMP type when the proposal has one", () => {
+    expect(
+      reviewTargets([
+        doc({ id: "legal", skillFlowchart: { skillName: "triage-nda", skillType: "Real Estate & Legal" } }),
+        doc({ id: "plain" }),
+      ]),
+    ).toEqual([
+      { id: "legal", title: "(AI skill) triage-nda", parentTitle: "Review Code", proposals: 1, pending: 1, skillType: "Real Estate & Legal" },
+      { id: "plain", title: "(AI skill) autoreview", parentTitle: "Review Code", proposals: 1, pending: 1 },
+    ]);
+  });
+
   it("titles a skill by its readable title, else its catalog name, and places it under its activity", () => {
     const target = (over: any) => reviewTargets([doc(over)])[0];
     expect(target({ nodeTitle: "Conduct digital forensics" })).toMatchObject({

@@ -33,6 +33,7 @@ type Status =
   | "connected"
   | "disconnected"
   | "refused"
+  | "signedOut"
   | "unreachable";
 
 /**
@@ -201,22 +202,41 @@ const YjsEditorWrapper = ({
         setErrorDuplicate(!!checkDuplicateRef.current(yText.toString()));
     });
 
+    // A refused token is renewed once and the field reconnects with the new
+    // one. If that one is refused too, the field stops: reconnecting on its
+    // own would ask Google for a new token every few seconds for every open
+    // field, until the project's token quota runs out.
+    let renewedToken = false;
+    const stopped = (s: Status) => s === "refused" || s === "signedOut";
+
     provider.on("status", ({ status }: { status: string }) => {
-      if (status === "connected") setStatus("connected");
-      else if (status === "disconnected")
-        setStatus((s) => (s === "refused" ? s : "disconnected"));
+      if (status === "connected") {
+        renewedToken = false;
+        setStatus("connected");
+      } else if (status === "disconnected")
+        setStatus((s) => (stopped(s) ? s : "disconnected"));
     });
 
     provider.on("connection-close", (event: CloseEvent | null) => {
       const code = event?.code;
       if (code === CLOSE.UNAUTHENTICATED) {
-        // Reconnecting is automatic; it needs a fresh token.
+        // Not again with the refused token: reconnect once the new one is in.
+        provider.shouldConnect = false;
+        if (renewedToken) {
+          setStatus("signedOut");
+          return;
+        }
+        renewedToken = true;
         getAuth()
           .currentUser?.getIdToken(true)
           .then((token) => {
+            if (disposed) return;
             provider.params.token = token;
+            provider.connect();
           })
-          .catch(() => {});
+          .catch(() => {
+            if (!disposed) setStatus("signedOut");
+          });
       } else if (
         code === CLOSE.FORBIDDEN ||
         code === CLOSE.NOT_FOUND ||
@@ -262,7 +282,7 @@ const YjsEditorWrapper = ({
 
     const slow = setTimeout(() => {
       if (!disposed && !binding)
-        setStatus((s) => (s === "refused" ? s : "unreachable"));
+        setStatus((s) => (stopped(s) ? s : "unreachable"));
     }, SLOW_CONNECT_MS);
 
     // Connect once the ID token is in hand, and keep it current. Fetching
@@ -297,8 +317,14 @@ const YjsEditorWrapper = ({
       user
         ?.getIdToken()
         .then((token) => {
+          if (disposed) return;
           provider.params.token = token;
-          if (!provider.wsconnected && !provider.wsconnecting) connect();
+          if (provider.wsconnected || provider.wsconnecting) return;
+          // Connect with this token: connect() would only fetch it again.
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+          setStatus("connecting");
+          provider.connect();
         })
         .catch(() => {});
     });
@@ -336,6 +362,8 @@ const YjsEditorWrapper = ({
 
   const note = (() => {
     if (status === "refused") return "This field can't be edited here.";
+    if (status === "signedOut")
+      return "Your sign-in has expired. Reload the page to edit this field.";
     if (!synced)
       return status === "unreachable"
         ? "Can't reach the editing server. Retrying…"

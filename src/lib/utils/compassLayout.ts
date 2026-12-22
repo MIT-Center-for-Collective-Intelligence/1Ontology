@@ -32,10 +32,20 @@ export type CompassOverflow = {
   shown: number;
 };
 
+/** The heading of one side ("Specializations (73)"), centered on x, y. */
+export type CompassLabel = {
+  axis: CompassAxis;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
 export type CompassLayout = {
   center: CompassCenter;
   satellites: CompassSatellite[];
   edges: CompassEdge[];
+  labels: CompassLabel[];
   overflow: CompassOverflow[];
   effectiveL1X: number;
   effectiveL1Y: number;
@@ -56,14 +66,24 @@ export const COMPASS = {
   N1H: 42,
   L1X: 270,
   L1Y: 150,
-  MAX_LR: 10,
+  // Seven boxes a side keep the compass at full size in its usual 540px
+  // panel, even with the node page's sticky title over its top; the side's
+  // heading opens the full list.
+  MAX_LR: 7,
   MAX_TB: 6,
   GAP: 14,
+  /** Space between two boxes stacked in a side column. */
+  ROW_GAP: 10,
+  /** Space between a top/bottom row and its heading's center. */
   LABEL_PAD: 26,
+  LABEL_W: 260,
+  LABEL_H: 40,
+  /** Space between a side column and the heading above it. */
+  LABEL_GAP: 6,
 } as const;
 
-const colHalfH = (n: number) =>
-  n > 0 ? (n * (COMPASS.N1H + 10) + (n - 1) * COMPASS.GAP) / 2 : 0;
+const colH = (n: number) =>
+  n > 0 ? n * COMPASS.N1H + (n - 1) * COMPASS.ROW_GAP : 0;
 
 const rowHalfW = (n: number) =>
   n > 0 ? (n * (COMPASS.N1W + 10) - 10) / 2 : 0;
@@ -89,29 +109,41 @@ export function computeCompassLayout(input: CompassInput): CompassLayout {
   recordOverflow("top", input.topIds, shownTop);
   recordOverflow("bottom", input.bottomIds, shownBottom);
 
-  // Two non-overlap constraints (axis-aligned rectangles, all centered on
-  // their stated coords with width/height N1W × N1H):
+  // The side columns are centered on the center node, each with its heading
+  // just above it. Two non-overlap constraints (axis-aligned rectangles):
   //
-  // 1. T/B rows must clear the vertical extent of L/R columns. Otherwise a
-  //    tall L/R column will pass through the y-band where T/B rows sit.
-  // 2. L/R columns must clear the horizontal extent of T/B rows for the
-  //    same symmetric reason.
+  // 1. The top and bottom rows must clear the side columns vertically, the
+  //    top row also clearing the side headings. Otherwise a tall column
+  //    would pass through the band where the rows sit.
+  // 2. The side columns and their headings must clear the top and bottom
+  //    rows horizontally, for the same reason.
   //
-  // We expand L1Y / L1X just enough to satisfy each.
-  const lrHalfH = Math.max(
-    colHalfH(shownLeft.length),
-    colHalfH(shownRight.length),
-  );
+  // We push the rows and columns out just enough to satisfy each.
+  const sideColH = Math.max(colH(shownLeft.length), colH(shownRight.length));
+  const sideHeadingH =
+    shownLeft.length || shownRight.length
+      ? COMPASS.LABEL_GAP + COMPASS.LABEL_H
+      : 0;
   const tbHalfW = Math.max(
     rowHalfW(shownTop.length),
     rowHalfW(shownBottom.length),
   );
 
-  const requiredL1Y = lrHalfH + COMPASS.N1H / 2 + COMPASS.GAP;
-  const requiredL1X = tbHalfW + COMPASS.N1W / 2 + COMPASS.GAP;
-
-  const effectiveL1Y = Math.max(COMPASS.L1Y, requiredL1Y);
-  const effectiveL1X = Math.max(COMPASS.L1X, requiredL1X);
+  const topL1Y = Math.max(
+    COMPASS.L1Y,
+    sideColH / 2 + sideHeadingH + COMPASS.N1H / 2 + COMPASS.GAP,
+  );
+  const bottomL1Y = Math.max(
+    COMPASS.L1Y,
+    sideColH / 2 + COMPASS.N1H / 2 + COMPASS.GAP,
+  );
+  const sideHalfW = Math.max(COMPASS.N1W, COMPASS.LABEL_W) / 2;
+  const effectiveL1X = Math.max(
+    COMPASS.L1X,
+    // A row's edge, then the gap, then half a column (or its wider heading).
+    tbHalfW ? tbHalfW + sideHalfW + COMPASS.GAP : 0,
+  );
+  const effectiveL1Y = Math.max(topL1Y, bottomL1Y);
 
   const center: CompassCenter = {
     id: input.centerId,
@@ -122,15 +154,15 @@ export function computeCompassLayout(input: CompassInput): CompassLayout {
   };
   const satellites: CompassSatellite[] = [];
   const edges: CompassEdge[] = [];
+  const labels: CompassLabel[] = [];
 
   const layoutLR = (shown: string[], axis: "left" | "right") => {
     if (!shown.length) return;
     const sign = axis === "left" ? -1 : 1;
-    const rowH = COMPASS.N1H + 10;
-    const totalH = shown.length * rowH + (shown.length - 1) * COMPASS.GAP;
+    const totalH = colH(shown.length);
     let y = -totalH / 2;
     for (const id of shown) {
-      const cy = y + rowH / 2;
+      const cy = y + COMPASS.N1H / 2;
       satellites.push({
         id,
         axis,
@@ -147,13 +179,21 @@ export function computeCompassLayout(input: CompassInput): CompassLayout {
         y2: cy,
         horiz: true,
       });
-      y += rowH + COMPASS.GAP;
+      y += COMPASS.N1H + COMPASS.ROW_GAP;
     }
+    labels.push({
+      axis,
+      x: sign * effectiveL1X,
+      y: -totalH / 2 - COMPASS.LABEL_GAP - COMPASS.LABEL_H / 2,
+      w: COMPASS.LABEL_W,
+      h: COMPASS.LABEL_H,
+    });
   };
 
   const layoutTB = (shown: string[], axis: "top" | "bottom") => {
     if (!shown.length) return;
     const sign = axis === "top" ? -1 : 1;
+    const l1y = axis === "top" ? topL1Y : bottomL1Y;
     const totalW = shown.length * (COMPASS.N1W + 10) - 10;
     shown.forEach((id, i) => {
       const cx = -totalW / 2 + i * (COMPASS.N1W + 10) + COMPASS.N1W / 2;
@@ -161,7 +201,7 @@ export function computeCompassLayout(input: CompassInput): CompassLayout {
         id,
         axis,
         x: cx,
-        y: sign * effectiveL1Y,
+        y: sign * l1y,
         w: COMPASS.N1W,
         h: COMPASS.N1H,
       });
@@ -170,9 +210,16 @@ export function computeCompassLayout(input: CompassInput): CompassLayout {
         x1: 0,
         y1: (sign * COMPASS.CH) / 2,
         x2: cx,
-        y2: sign * (effectiveL1Y - COMPASS.N1H / 2),
+        y2: sign * (l1y - COMPASS.N1H / 2),
         horiz: false,
       });
+    });
+    labels.push({
+      axis,
+      x: 0,
+      y: sign * (l1y + COMPASS.N1H / 2 + COMPASS.LABEL_PAD),
+      w: COMPASS.LABEL_W,
+      h: COMPASS.LABEL_H,
     });
   };
 
@@ -185,6 +232,7 @@ export function computeCompassLayout(input: CompassInput): CompassLayout {
     center,
     satellites,
     edges,
+    labels,
     overflow,
     effectiveL1X,
     effectiveL1Y,

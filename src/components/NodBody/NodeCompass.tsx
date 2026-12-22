@@ -34,6 +34,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   type Edge,
+  type FitViewOptions,
   type Node,
   type NodeProps,
   type NodeTypes,
@@ -49,6 +50,12 @@ import {
   CompassAxis,
   computeCompassLayout,
 } from "@components/lib/utils/compassLayout";
+import {
+  FLOW_HANDLE_SIZE,
+  handleAt,
+  type FlowHandle,
+} from "@components/lib/utils/flowHandles";
+import { useBackHistory } from "./useBackHistory";
 
 type Props = {
   currentVisibleNode: INode;
@@ -82,13 +89,78 @@ type Props = {
   onOpenInNavigator?: (view: ExplorerView) => void;
   /** Ontology app used to load the sunburst. The view switch is hidden without it. */
   appName?: string;
+  /**
+   * An element that can sit over the top of the compass, such as the node
+   * page's sticky title bar once the page is scrolled. When a node opens,
+   * the compass fits into the part of its canvas this element leaves visible.
+   */
+  coveredBy?: React.RefObject<HTMLElement | null>;
+  /**
+   * The Back button's history, kept by the page (useBackHistory) so that it
+   * outlasts the compass, which the node page rebuilds each time it shows a
+   * node it has to read first. Without it the compass keeps its own.
+   */
+  backTo?: string | null;
+  onBack?: () => void;
 };
 
 type ExplorerView = "compass" | "sunburst";
 
 const DEFAULT_HEIGHT = 540;
-const LABEL_W = 260;
-const LABEL_H = 40;
+
+// Every box has a fixed size, so the compass gives React Flow the sizes and
+// handle positions itself instead of waiting for the browser to measure
+// them. A measurement that arrives just before new node objects replace the
+// old ones is thrown away, and a box whose size never changes is not
+// measured again: the center box and the side headings then stayed hidden,
+// with no arrows, until the compass was remounted.
+const CENTER_HANDLES: FlowHandle[] = (
+  [Position.Top, Position.Right, Position.Bottom, Position.Left] as const
+).map((position) =>
+  handleAt(COMPASS.CW, COMPASS.CH, position, "source", position),
+);
+// The DOM handles match those positions exactly: React Flow's CSS gives a
+// handle a 5px minimum size, which would shift the arrow ends.
+const HANDLE_STYLE: React.CSSProperties = {
+  opacity: 0,
+  background: "transparent",
+  border: "none",
+  width: FLOW_HANDLE_SIZE,
+  height: FLOW_HANDLE_SIZE,
+  minWidth: 0,
+  minHeight: 0,
+  pointerEvents: "none",
+};
+
+// The compass is drawn at its natural size and only shrinks when it has to:
+// zooming in past 1× just made a node with few links look huge.
+const FIT_PADDING = 20;
+const FIT_MIN_ZOOM = 0.5;
+const FIT_MAX_ZOOM = 1;
+const fitPadding = (coveredTop = 0) => ({
+  top: `${FIT_PADDING + coveredTop}px` as const,
+  right: `${FIT_PADDING}px` as const,
+  bottom: `${FIT_PADDING}px` as const,
+  left: `${FIT_PADDING}px` as const,
+});
+const BASE_FIT: FitViewOptions = {
+  padding: fitPadding(),
+  minZoom: FIT_MIN_ZOOM,
+  maxZoom: FIT_MAX_ZOOM,
+};
+
+/** How much of the canvas's top `cover` hides, at most half of it. */
+export function coveredTopOf(
+  cover: HTMLElement | null | undefined,
+  canvas: HTMLElement | null | undefined,
+): number {
+  if (!cover || !canvas) return 0;
+  const c = cover.getBoundingClientRect();
+  const r = canvas.getBoundingClientRect();
+  const sideBySide = c.right <= r.left || c.left >= r.right;
+  if (sideBySide || c.top > r.top) return 0;
+  return Math.round(Math.min(Math.max(c.bottom - r.top, 0), r.height / 2));
+}
 
 // Shared "glass" surface used by the bottom-right Controls, the top-left
 // Back button, and the bottom-center info pill — for visual consistency.
@@ -162,6 +234,7 @@ const CenterNode: React.FC<NodeProps> = ({ data }) => {
       sx={{
         width: COMPASS.CW,
         height: COMPASS.CH,
+        boxSizing: "border-box",
         borderRadius: "16px",
         background: (t) =>
           t.palette.mode === "dark"
@@ -199,14 +272,7 @@ const CenterNode: React.FC<NodeProps> = ({ data }) => {
           position={Position[side]}
           id={side.toLowerCase()}
           isConnectable={false}
-          style={{
-            opacity: 0,
-            background: "transparent",
-            border: "none",
-            width: 1,
-            height: 1,
-            pointerEvents: "none",
-          }}
+          style={HANDLE_STYLE}
         />
       ))}
     </Box>
@@ -229,6 +295,7 @@ const SatelliteNode: React.FC<NodeProps> = ({ data }) => {
       sx={{
         width: COMPASS.N1W,
         height: COMPASS.N1H,
+        boxSizing: "border-box",
         borderRadius: "10px",
         background: (t) =>
           t.palette.mode === "dark"
@@ -282,14 +349,7 @@ const SatelliteNode: React.FC<NodeProps> = ({ data }) => {
         type="target"
         position={targetSide[d.axis]}
         isConnectable={false}
-        style={{
-          opacity: 0,
-          background: "transparent",
-          border: "none",
-          width: 1,
-          height: 1,
-          pointerEvents: "none",
-        }}
+        style={HANDLE_STYLE}
       />
     </Box>
   );
@@ -299,27 +359,22 @@ type LabelData = {
   primary: string;
   secondary?: string;
   color: string;
-  anchor: "start" | "middle" | "end";
   axis: CompassAxis;
   clickable: boolean;
 };
 
+// A side's heading, centered above its column (or beside its row).
 const LabelNode: React.FC<NodeProps> = ({ data }) => {
   const d = data as unknown as LabelData;
-  const alignItems =
-    d.anchor === "end"
-      ? "flex-end"
-      : d.anchor === "start"
-        ? "flex-start"
-        : "center";
   return (
     <Box
       sx={{
-        width: LABEL_W,
-        height: LABEL_H,
+        width: COMPASS.LABEL_W,
+        height: COMPASS.LABEL_H,
+        boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
-        alignItems,
+        alignItems: "center",
         justifyContent: "center",
         color: d.color,
         textTransform: "uppercase",
@@ -380,6 +435,9 @@ const NodeCompass: React.FC<Props> = ({
   requireModifierToZoom = false,
   onOpenInNavigator,
   appName,
+  coveredBy,
+  backTo,
+  onBack,
 }) => {
   const [explorerView, setExplorerView] = useState<ExplorerView>("compass");
   const theme = useTheme();
@@ -457,9 +515,6 @@ const NodeCompass: React.FC<Props> = ({
     return m;
   }, [currentVisibleNode]);
 
-  const lPad = layout.effectiveL1X + COMPASS.N1W / 2 + COMPASS.LABEL_PAD;
-  const tPad = layout.effectiveL1Y + COMPASS.N1H / 2 + COMPASS.LABEL_PAD;
-
   const { nodes, edges } = useMemo(() => {
     const ns: Node[] = [];
     const es: Edge[] = [];
@@ -475,6 +530,8 @@ const NodeCompass: React.FC<Props> = ({
         string,
         unknown
       >,
+      measured: { width: layout.center.w, height: layout.center.h },
+      handles: CENTER_HANDLES,
       draggable: false,
       selectable: false,
     });
@@ -492,6 +549,8 @@ const NodeCompass: React.FC<Props> = ({
           nodeId: s.id,
           onet: !!relatedNodes[s.id]?.oNetTask,
         } as unknown as Record<string, unknown>,
+        measured: { width: s.w, height: s.h },
+        handles: [handleAt(s.w, s.h, targetSide[s.axis], "target")],
         draggable: false,
         selectable: false,
       });
@@ -516,46 +575,26 @@ const NodeCompass: React.FC<Props> = ({
       });
     });
 
-    const labelDefs: Array<{
-      axis: CompassAxis;
-      x: number;
-      y: number;
-      anchor: "start" | "middle" | "end";
-    }> = [
-      { axis: "left", x: -lPad, y: 0, anchor: "end" },
-      { axis: "right", x: lPad, y: 0, anchor: "start" },
-      { axis: "top", x: 0, y: -tPad, anchor: "middle" },
-      { axis: "bottom", x: 0, y: tPad, anchor: "middle" },
-    ];
-
-    labelDefs.forEach((lbl) => {
+    layout.labels.forEach((lbl) => {
       const total = ids[lbl.axis].length;
-      if (total === 0) return;
       const ov = layout.overflow.find((o) => o.axis === lbl.axis);
       const primary = formatAxisPrimary(lbl.axis, total);
       const secondary = ov ? `(+${ov.total - ov.shown} more)` : undefined;
 
-      // React Flow positions nodes by their top-left corner; compensate so
-      // the visual anchor lands at (lbl.x, lbl.y).
-      const px =
-        lbl.anchor === "end"
-          ? lbl.x - LABEL_W
-          : lbl.anchor === "middle"
-            ? lbl.x - LABEL_W / 2
-            : lbl.x;
-
       ns.push({
         id: `lbl-${lbl.axis}`,
         type: "label",
-        position: { x: px, y: lbl.y - LABEL_H / 2 },
+        // React Flow places a node by its top-left corner.
+        position: { x: lbl.x - lbl.w / 2, y: lbl.y - lbl.h / 2 },
         data: {
           primary,
           secondary,
           color: axisColors[lbl.axis],
-          anchor: lbl.anchor,
           axis: lbl.axis,
           clickable: !!ov,
         } as unknown as Record<string, unknown>,
+        measured: { width: lbl.w, height: lbl.h },
+        handles: [],
         draggable: false,
         selectable: false,
       });
@@ -569,55 +608,85 @@ const NodeCompass: React.FC<Props> = ({
     linkTitles,
     relatedNodes,
     ids,
-    lPad,
-    tPad,
   ]);
 
   const [overflowAxis, setOverflowAxis] = useState<CompassAxis | null>(null);
 
-  // Local navigation history for the back button (does not interfere with
-  // the platform's URL hash navigation).
-  // Derived during render (no useEffect + setState) so a navigation triggers
-  // exactly one render, not a prop-change render followed by a state bump.
-  const historyRef = useRef<string[]>([]);
-  const skipNextPushRef = useRef(false);
-  const lastIdRef = useRef<string | null>(null);
-
-  if (
-    lastIdRef.current !== null &&
-    lastIdRef.current !== currentVisibleNode.id
-  ) {
-    if (skipNextPushRef.current) {
-      skipNextPushRef.current = false;
-    } else {
-      historyRef.current.push(lastIdRef.current);
-      if (historyRef.current.length > 50) historyRef.current.shift();
-    }
-  }
-  lastIdRef.current = currentVisibleNode.id;
-  const canGoBack = historyRef.current.length > 0;
-
-  const handleBack = useCallback(() => {
-    const prev = historyRef.current.pop();
-    if (prev) {
-      skipNextPushRef.current = true;
-      navigateToNode(prev);
-    }
-  }, [navigateToNode]);
+  // The Back button: the page's history when it keeps one, which outlasts
+  // the compass; otherwise the compass's own (does not interfere with the
+  // platform's URL hash navigation).
+  const ownHistory = useBackHistory(currentVisibleNode, navigateToNode);
+  const canGoBack = onBack ? !!backTo : !!ownHistory.backTo;
+  const handleBack = onBack ?? ownHistory.goBack;
 
   // ReactFlow instance is stashed in a ref (not state) so `onInit` doesn't
   // trigger an extra render on mount. The effect below reads it after commit.
   const rfInstanceRef = useRef<ReactFlowInstance | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  // The sunburst replaces React Flow in the canvas, and the instance above is
+  // then of a flow that is gone: nothing is fitted until it is back.
+  const compassShownRef = useRef(true);
+  compassShownRef.current = !(explorerView === "sunburst" && !!appName);
+  // The user has panned or zoomed since the compass was last fitted: a
+  // change in the canvas's size then keeps their view.
+  const userMovedRef = useRef(false);
 
-  // Re-fit when the focused node changes
+  const fit = useCallback(
+    (duration?: number) => {
+      const inst = rfInstanceRef.current;
+      if (!inst || !compassShownRef.current) return;
+      userMovedRef.current = false;
+      const coveredTop = coveredTopOf(coveredBy?.current, canvasRef.current);
+      void inst.fitView({
+        ...BASE_FIT,
+        padding: fitPadding(coveredTop),
+        duration,
+      });
+    },
+    [coveredBy],
+  );
+
+  // Re-fit when the focused node changes. React Flow already has the new
+  // nodes, with their sizes, by the time this runs.
   useEffect(() => {
-    const inst = rfInstanceRef.current;
-    if (!inst) return;
-    const t = setTimeout(() => {
-      inst.fitView({ padding: 0.18, duration: 320 });
-    }, 60);
-    return () => clearTimeout(t);
-  }, [currentVisibleNode.id, nodes.length]);
+    fit(320);
+  }, [currentVisibleNode.id, nodes.length, fit]);
+
+  // Re-fit when the canvas changes size (the window, or the panel beside the
+  // page, resized), unless the user has moved the view since the last fit.
+  // Once a frame at most; a canvas hidden (size 0) is left alone.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    let size = { w: canvas.clientWidth, h: canvas.clientHeight };
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (!w || !h || (w === size.w && h === size.h)) return;
+      size = { w, h };
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!userMovedRef.current) fit();
+      });
+    });
+    observer.observe(canvas);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [fit]);
+
+  // A move the user makes has an event; a fit (from code) has none, and nor
+  // has a zoom from the zoom buttons, which are the user's too.
+  const onMoveStart = useCallback((event: MouseEvent | TouchEvent | null) => {
+    if (event) userMovedRef.current = true;
+  }, []);
+  const onZoomButton = useCallback(() => {
+    userMovedRef.current = true;
+  }, []);
+  // The fit button fits as the compass does, clear of what covers it.
+  const onFitButton = useCallback(() => fit(), [fit]);
 
   const onNodeClick = useCallback(
     (_: React.MouseEvent, node: Node) => {
@@ -817,6 +886,7 @@ const NodeCompass: React.FC<Props> = ({
         </Box>
       )}
       <Box
+        ref={canvasRef}
         sx={{
           width: "100%",
           height: borderless ? "100%" : height,
@@ -844,11 +914,14 @@ const NodeCompass: React.FC<Props> = ({
             edges={edges}
             nodeTypes={nodeTypes}
             onNodeClick={onNodeClick}
+            onMoveStart={onMoveStart}
             onInit={(inst) => {
               rfInstanceRef.current = inst;
+              // The first fit ignores what covers the canvas; redo it.
+              fit();
             }}
             fitView
-            fitViewOptions={{ padding: 0.18 }}
+            fitViewOptions={BASE_FIT}
             minZoom={0.25}
             maxZoom={2}
             panOnDrag
@@ -864,7 +937,13 @@ const NodeCompass: React.FC<Props> = ({
             elementsSelectable={false}
             proOptions={{ hideAttribution: true }}
           >
-            <Controls showInteractive={false} position="bottom-right" />
+            <Controls
+              showInteractive={false}
+              position="bottom-right"
+              onZoomIn={onZoomButton}
+              onZoomOut={onZoomButton}
+              onFitView={onFitButton}
+            />
           </ReactFlow>
         </ReactFlowProvider>
 
@@ -1180,6 +1259,9 @@ export default React.memo(NodeCompass, (prev, next) => {
     prev.requireModifierToZoom === next.requireModifierToZoom &&
     prev.height === next.height &&
     prev.appName === next.appName &&
-    prev.onetKey === next.onetKey
+    prev.onetKey === next.onetKey &&
+    prev.coveredBy === next.coveredBy &&
+    prev.backTo === next.backTo &&
+    prev.onBack === next.onBack
   );
 });

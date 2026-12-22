@@ -33,6 +33,8 @@ export type FlowNodeData = {
   label?: string;
   condition?: string;
   activityId?: string;
+  /** The step's place in the flow, counting from 1 (not on forks/merges). */
+  stepIndex?: number;
   variant?: "start" | "end";
   /** The tree node this element stands for (the algorithm itself for the root fork). */
   activity?: IActivity | IAlgorithm;
@@ -47,6 +49,11 @@ export type OrthoEdgeData = {
   color: string;
   dashed?: boolean;
   insert?: Insert;
+  /** "If" or "Else" on a condition's branch. */
+  label?: string;
+  labelAt?: Pt;
+  /** Dimmed by the focused path or a kind picked in the legend. */
+  dimmed?: boolean;
 };
 
 export type FlowNode = Node<FlowNodeData, FlowNodeType>;
@@ -60,8 +67,9 @@ export interface FlowGenerationResult {
 }
 
 export const SIZE = {
-  task: { w: 224, h: 60 },
-  decision: { w: 240, h: 96 },
+  // Tall enough for a two-line title once the id chip is hidden.
+  task: { w: 224, h: 68 },
+  decision: { w: 240, h: 104 },
   terminal: { w: 116, h: 38 },
   placeholder: { w: 168, h: 40 },
   add: 28,
@@ -75,11 +83,12 @@ export const SIZE = {
 /** Horizontal offset of the If / Else tabs from the decision card's axis. */
 export const TAB_DX = 60;
 
-const GAP_V = 44;
-const GAP_H = 56;
+const GAP_V = 40;
+const GAP_H = 48;
 const FRAME_PAD = 24;
-// Space under a frame's top edge for its header chip.
-const FRAME_HEAD = 40;
+// Space under a frame's top edge for its header chip, which straddles the
+// frame's top border instead of sitting inside it.
+const FRAME_HEAD = 16;
 // A condition fans out below its tabs: a short drop, a horizontal run to
 // each branch axis, then down into the branch.
 const SPLIT_DROP = 26;
@@ -106,6 +115,16 @@ export const kindColor = (kind: Kind, dark: boolean): string => {
 
 export const edgeColor = (dark: boolean): string =>
   dark ? "#6b7682" : "#9aa4b0";
+
+/** The two sides of a condition: green for If, red for Else, on edges and tabs. */
+export const branchColor = (side: "if" | "else", dark: boolean): string =>
+  side === "if"
+    ? dark
+      ? "#7dd3a7"
+      : "#2e8b62"
+    : dark
+      ? "#f0a3a3"
+      : "#c0504d";
 
 // Stored as { "<expr>": true }, but the model sometimes returns a plain string.
 export const conditionText = (condition: unknown): string | undefined => {
@@ -160,6 +179,7 @@ export class FlowGenerator {
   private nodes: FlowNode[] = [];
   private edges: FlowEdge[] = [];
   private counter = 0;
+  private stepIndex = 0;
   private measured = new WeakMap<IActivity, Block>();
   private falseBranches = new WeakMap<IActivity, IActivity | null>();
   private branchElems = new WeakMap<IActivity, (Elem[] | null)[]>();
@@ -173,6 +193,7 @@ export class FlowGenerator {
     this.nodes = [];
     this.edges = [];
     this.counter = 0;
+    this.stepIndex = 0;
 
     const kids = children(algorithm);
     const T = SIZE.terminal;
@@ -457,6 +478,7 @@ export class FlowGenerator {
       kind: kindOf(a),
       label: a.name,
       activityId: a.id,
+      stepIndex: ++this.stepIndex,
       activity: a,
       needsSetup: this.editing && needsSetup(a),
     });
@@ -498,6 +520,7 @@ export class FlowGenerator {
         kind,
         label: a.name,
         activityId: a.id,
+        stepIndex: ++this.stepIndex,
         activity: a,
         condition:
           kind === "loop"
@@ -526,6 +549,7 @@ export class FlowGenerator {
       kind: "parallel",
       label: labelOf?.name,
       activityId: labelOf?.id,
+      stepIndex: labelOf ? ++this.stepIndex : undefined,
       activity: container,
     });
 
@@ -568,6 +592,7 @@ export class FlowGenerator {
       kind: "condition",
       label: a.name,
       activityId: a.id,
+      stepIndex: ++this.stepIndex,
       condition: conditionText(a.condition),
       activity: a,
       needsSetup: this.editing && needsSetup(a),
@@ -581,7 +606,12 @@ export class FlowGenerator {
       kind: "condition",
     });
 
-    const branch = (elems: Elem[] | null, bAxis: number, tabX: number) => {
+    const branch = (
+      elems: Elem[] | null,
+      bAxis: number,
+      tabX: number,
+      side: "if" | "else",
+    ) => {
       const fan: Pt[] = [
         { x: tabX, y: bottom },
         { x: tabX, y: splitY },
@@ -593,12 +623,17 @@ export class FlowGenerator {
         { x: axis, y: joinY },
         { x: axis, y: mergeY },
       ];
+      // The branch is named on the run leaving the card, and colored like its
+      // tab, so If and Else stay apart where the lines run side by side.
+      const color = branchColor(side, this.dark);
+      const label = side === "if" ? "If" : "Else";
+      const labelAt = { x: (tabX + bAxis) / 2, y: splitY };
       if (!elems) {
         this.addEdge(
           decisionId,
           mergeId,
           dedupe([...fan, ...toMerge({ x: bAxis, y: splitY })]),
-          { arrow: false },
+          { arrow: false, color, label, labelAt },
         );
         return;
       }
@@ -607,7 +642,12 @@ export class FlowGenerator {
         decisionId,
         placed.entry.nodeId,
         dedupe([...fan, { x: bAxis, y: placed.entry.y }]),
-        { insert: this.insertFor(undefined, placed.entry) },
+        {
+          color,
+          label,
+          labelAt,
+          insert: this.insertFor(undefined, placed.entry),
+        },
       );
       this.addEdge(
         placed.exit.nodeId,
@@ -617,8 +657,8 @@ export class FlowGenerator {
       );
     };
 
-    branch(this.conditionBranch(a, 0), axis - m.dL, axis - TAB_DX);
-    branch(this.conditionBranch(a, 1), axis + m.dR, axis + TAB_DX);
+    branch(this.conditionBranch(a, 0), axis - m.dL, axis - TAB_DX, "if");
+    branch(this.conditionBranch(a, 1), axis + m.dR, axis + TAB_DX, "else");
 
     return {
       entry: { nodeId: decisionId, x: axis, y: top },
@@ -678,9 +718,16 @@ export class FlowGenerator {
     source: string,
     target: string,
     points: Pt[],
-    opts: { arrow?: boolean; dashed?: boolean; insert?: Insert },
+    opts: {
+      arrow?: boolean;
+      dashed?: boolean;
+      insert?: Insert;
+      color?: string;
+      label?: string;
+      labelAt?: Pt;
+    },
   ): void {
-    const color = edgeColor(this.dark);
+    const color = opts.color ?? edgeColor(this.dark);
     const arrow = opts.arrow !== false;
     this.edges.push({
       id: `e${++this.counter}`,
@@ -688,7 +735,14 @@ export class FlowGenerator {
       target,
       type: "ortho",
       selectable: false,
-      data: { points, color, dashed: opts.dashed, insert: opts.insert },
+      data: {
+        points,
+        color,
+        dashed: opts.dashed,
+        insert: opts.insert,
+        label: opts.label,
+        labelAt: opts.labelAt,
+      },
       ...(arrow
         ? {
             markerEnd: {

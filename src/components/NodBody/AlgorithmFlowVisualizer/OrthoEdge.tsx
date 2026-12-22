@@ -67,19 +67,46 @@ const OrthoEdge: React.FC<EdgeProps<FlowEdge>> = ({ id, data, markerEnd }) => {
   const path = roundedPath(points);
   const insert = data?.insert;
   const mid = insert ? midpoint(points) : null;
+  const dimmed = !!data?.dimmed;
+  const labelAt = data?.labelAt;
 
   return (
     <>
       <BaseEdge
         id={id}
         path={path}
-        markerEnd={markerEnd}
+        markerEnd={dimmed ? undefined : markerEnd}
         style={{
           stroke: data?.color,
           strokeWidth: 1.5,
           strokeDasharray: data?.dashed ? "6 4" : undefined,
+          opacity: dimmed ? 0.12 : 1,
         }}
       />
+      {data?.label && labelAt && (
+        <EdgeLabelRenderer>
+          <div
+            style={{
+              position: "absolute",
+              transform: `translate(-50%, -50%) translate(${labelAt.x}px, ${labelAt.y}px)`,
+              pointerEvents: "none",
+              padding: "1px 6px",
+              borderRadius: 999,
+              fontSize: 9.5,
+              fontWeight: 700,
+              letterSpacing: 0.5,
+              textTransform: "uppercase",
+              lineHeight: "14px",
+              color: data.color,
+              background: dark ? "#1b1f25" : "#ffffff",
+              border: `1px solid ${data.color}66`,
+              opacity: dimmed ? 0.12 : 1,
+            }}
+          >
+            {data.label}
+          </div>
+        </EdgeLabelRenderer>
+      )}
       {editing && insert && mid && (
         <EdgeLabelRenderer>
           <button

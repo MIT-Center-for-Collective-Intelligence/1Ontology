@@ -15,16 +15,15 @@ export const Post = async <R>(
     );
     return response.data;
   } catch (error) {
-    const token = await getIdToken();
-    if (callAgain) {
-      const response = await API.post(
-        `/api${mapUrl}`,
-        { ...postData },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      return response.data;
-    } else {
-      throw error;
-    }
+    if (!callAgain) throw error;
+    // The one retry asks for a new token, in case the cached one was
+    // refused; getIdToken limits how often that really reaches Google.
+    const token = await getIdToken(true);
+    const response = await API.post(
+      `/api${mapUrl}`,
+      { ...postData },
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    return response.data;
   }
 };

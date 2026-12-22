@@ -42,7 +42,12 @@ To use the authentication context in a component, wrap it with the `AuthProvider
 import { AuthProvider } from './path/to/AppHeader';
 */
 
-import { getAuth, onAuthStateChanged } from "firebase/auth";
+import {
+  getAuth,
+  IdTokenResult,
+  onAuthStateChanged,
+  User,
+} from "firebase/auth";
 import { useSnackbar } from "notistack";
 import {
   createContext,
@@ -62,8 +67,12 @@ import {
   ErrorOptions,
   UserRole,
 } from "@components/types/IAuth";
-import { getFirestore } from "firebase/firestore";
 import { development } from "@components/lib/CONSTANTS";
+
+/** Reading the signed-in user's token is tried this many times. */
+const TOKEN_ATTEMPTS = 4;
+/** The wait before the next try, times the number of tries so far. */
+const TOKEN_RETRY_MS = 15_000;
 
 const AuthStateContext = createContext<AuthState | undefined>(undefined);
 const AuthDispatchContext = createContext<AuthActions | undefined>(undefined);
@@ -131,26 +140,44 @@ const AuthProvider: FC<Props> = ({ children, store }) => {
   );
 
   useEffect(() => {
-    const db = getFirestore();
     const auth = getAuth();
-    const unsubscriber = onAuthStateChanged(auth, async (user) => {
-      dispatch({ type: "setIsLoading", payload: false });
-      if (user) {
-        const res: any = await user.getIdTokenResult(true);
-        // The shared public-link session is read-only guest access, never a real user.
-        if (res.claims?.publicViewer) {
-          dispatch({ type: "logoutSuccess" });
-          return;
-        }
-        //sign in
-        loadUser(user.uid, res.claims, user.emailVerified);
-      } else {
-        //sign out
-        dispatch({ type: "logoutSuccess" });
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const signIn = async (user: User, attempt: number) => {
+      let res: IdTokenResult;
+      try {
+        // The cached token: Firebase renews it itself before it expires, and
+        // a sign-in already issues a new one. Forcing a refresh on every
+        // page load counts against the project's token quota.
+        res = await user.getIdTokenResult();
+      } catch (error) {
+        // e.g. auth/quota-exceeded or a network failure: try again later
+        // instead of breaking the page.
+        handleError({ error: String(error), showErrorToast: false });
+        if (attempt < TOKEN_ATTEMPTS)
+          retry = setTimeout(
+            () => signIn(user, attempt + 1),
+            TOKEN_RETRY_MS * attempt,
+          );
+        return;
       }
+      // The shared public-link session is read-only guest access, never a real user.
+      if (res.claims?.publicViewer) {
+        dispatch({ type: "logoutSuccess" });
+        return;
+      }
+      loadUser(user.uid, res.claims as any, user.emailVerified);
+    };
+    const unsubscriber = onAuthStateChanged(auth, (user) => {
+      clearTimeout(retry);
+      dispatch({ type: "setIsLoading", payload: false });
+      if (user) void signIn(user, 1);
+      else dispatch({ type: "logoutSuccess" });
     });
-    return () => unsubscriber();
-  }, [loadUser]);
+    return () => {
+      clearTimeout(retry);
+      unsubscriber();
+    };
+  }, [loadUser, handleError]);
 
   const dispatchActions = { dispatch, handleError };
 

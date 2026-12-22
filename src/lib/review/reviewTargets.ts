@@ -12,6 +12,8 @@ export type ReviewTarget = {
   parentTitle?: string;
   proposals: number;
   pending: number;
+  /** The skill's type from SkillsMP, when the proposal carries one. */
+  skillType?: string;
 };
 
 export function reviewTargets(
@@ -24,6 +26,7 @@ export function reviewTargets(
     skillFlowchart?: {
       skillName?: string;
       skillTitle?: string;
+      skillType?: string;
       proposedNode?: {
         title?: string;
         parentTitle?: string;
@@ -47,10 +50,12 @@ export function reviewTargets(
       (typeof p.nodeTitle === "string" && p.nodeTitle.trim()) ||
       (typeof p.parentId === "string" && p.parentId) ||
       undefined;
+    const skillType = typeof skill.skillType === "string" ? skill.skillType.trim() : "";
     const t = out.get(p.id) || {
       id: p.id,
       title,
       ...(parentTitle ? { parentTitle: String(parentTitle) } : {}),
+      ...(skillType ? { skillType } : {}),
       proposals: 0,
       pending: 0,
     };

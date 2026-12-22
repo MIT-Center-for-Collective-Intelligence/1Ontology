@@ -109,14 +109,34 @@
     background: var(--tree-surface, transparent);
     /* Scrolling to the end of the outline does not scroll the page under it. */
     overscroll-behavior: contain;
-    scrollbar-width: none;
-    /* Firefox */
-    -ms-overflow-style: none;
-    /* IE/Edge */
+    /* A thin scrollbar, shown while the pointer is over the outline or the
+       keyboard is in it. */
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
 }
 
+.tree:hover,
+.tree:focus-within {
+    scrollbar-color: var(--tree-scrollbar, rgba(145, 158, 171, 0.45)) transparent;
+}
+
+/* The same, in browsers without scrollbar-color (Safari). */
 .tree::-webkit-scrollbar {
-    display: none;
+    width: 8px;
+}
+
+.tree::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.tree::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background-color: transparent;
+}
+
+.tree:hover::-webkit-scrollbar-thumb,
+.tree:focus-within::-webkit-scrollbar-thumb {
+    background-color: var(--tree-scrollbar, rgba(145, 158, 171, 0.45));
 }
 
 .row {
@@ -152,10 +172,21 @@
 
 .activeNode {
     background-color: var(--tree-active-bg, rgba(76, 175, 80, 0.12));
-    /* An outline, not a border or a shadow: it takes no room in the row, and
-       the pulse, drop and focus rings already use box-shadow. */
-    outline: 1px solid var(--tree-active-ring, rgba(76, 175, 80, 0.55));
-    outline-offset: -1px;
+}
+
+/* A bar on the open row's left edge. Drawn on its own, not as a border or a
+   shadow: it takes no room in the row, and the pulse, drop and focus rings
+   already use box-shadow. */
+.activeNode::before {
+    content: "";
+    position: absolute;
+    top: 5px;
+    bottom: 5px;
+    left: 0;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background-color: var(--tree-active-bar, #4caf50);
+    pointer-events: none;
 }
 
 .activeNode:hover {
@@ -227,9 +258,8 @@
 }
 
 .categoryText {
-    color: orange;
-    /* Category text color */
-    font-weight: 600;
+    color: var(--tree-category-text, #f59e0b);
+    font-weight: 500;
 }
 
 .arrowHitbox {
@@ -276,10 +306,10 @@
     color: var(--tree-secondary-text, #637381);
 }
 
+/* A collection: a label for the rows under it, quieter than a heading. */
 .categoryLabel {
     color: var(--tree-category-text, #f59e0b);
-    font-size: 0.88rem;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .bracket {
@@ -421,11 +451,6 @@
     box-shadow: inset 0 0 0 1.5px var(--tree-focus-ring, rgba(25, 118, 210, 0.65));
 }
 
-/* The open row has its own border all the time, and one ring is enough. */
-.treeContainer[data-keyboard] .activeNode:global(.isFocused) {
-    box-shadow: none;
-}
-
 /* The copy button shows on the hovered row and on the open one. */
 .withCopyButton :global(.outline-copy-button) {
     opacity: 0;
@@ -488,21 +513,20 @@
     }
 }
 
-.loadMoreNode {
-    background-color: transparent;
-    cursor: default;
-    padding: 0;
-    border-radius: 8px;
-    transition: background-color 0.15s ease;
-}
-
-.loadMoreNode:hover {
-    background-color: rgba(255, 165, 0, 0.04);
-}
-
 .onetLabel {
     color: #fb6c06;
-    font-size: 15px;
+}
+
+/* A node with nothing under it: a dot where the chevron would be. */
+.leafDot {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background-color: var(--tree-leaf-dot, rgba(100, 116, 139, 0.45));
+}
+
+.activeNode .leafDot {
+    background-color: var(--tree-active-bar, #4caf50);
 }
 
 /* skill rows: the skills proposals were generated from */

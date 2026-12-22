@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { MiniMap, Panel } from "@xyflow/react";
+import {
+  MiniMap,
+  Panel,
+  useReactFlow,
+  useStore,
+  useViewport,
+} from "@xyflow/react";
 import {
   Autocomplete,
   Box,
@@ -14,9 +20,9 @@ import {
   alpha,
   useTheme,
 } from "@mui/material";
-import ZoomInIcon from "@mui/icons-material/ZoomIn";
-import ZoomOutIcon from "@mui/icons-material/ZoomOut";
-import FitScreenIcon from "@mui/icons-material/FitScreen";
+import AddRoundedIcon from "@mui/icons-material/AddRounded";
+import RemoveRoundedIcon from "@mui/icons-material/RemoveRounded";
+import FitScreenRoundedIcon from "@mui/icons-material/FitScreenRounded";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import ExpandLessIcon from "@mui/icons-material/ExpandLess";
 import CloseIcon from "@mui/icons-material/Close";
@@ -66,6 +72,15 @@ interface ControlPanelProps {
   offsetRight?: number;
 }
 
+/** Zoom levels this close to a limit count as at it (zoom is a float). */
+const ZOOM_EPSILON = 0.001;
+
+/**
+ * Zoom toolbar in the canvas' top-right corner: one frosted bar, like the
+ * legend across from it. Zoom out, the zoom level, zoom in, then fit. The
+ * level is a button too: it goes back to 100%. A button that can go no
+ * further (at the smallest or largest zoom) is greyed out.
+ */
 export const ControlPanel: React.FC<ControlPanelProps> = ({
   onZoomIn,
   onZoomOut,
@@ -74,81 +89,255 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 }) => {
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
+  const { zoom } = useViewport();
+  const { zoomTo } = useReactFlow();
+  const minZoom = useStore((s) => s.minZoom);
+  const maxZoom = useStore((s) => s.maxZoom);
+  const atMin = zoom <= minZoom + ZOOM_EPSILON;
+  const atMax = zoom >= maxZoom - ZOOM_EPSILON;
+  const percent = Math.round(zoom * 100);
+
+  const ink = dark ? "#c9d1d9" : "#4b5563";
+  const hover = dark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.06)";
+  const press = dark ? "rgba(255,255,255,0.14)" : "rgba(15,23,42,0.1)";
   const buttonSx = {
-    bgcolor: dark ? "rgba(30,30,30,0.85)" : "rgba(255,255,255,0.9)",
-    border: `1px solid ${dark ? "#3a3a3a" : "#ddd"}`,
-    "&:hover": { bgcolor: dark ? "#333" : "#f0f0f0" },
+    width: 30,
+    height: 30,
+    p: 0,
+    borderRadius: "7px",
+    color: ink,
+    transition: "background-color 120ms, color 120ms, transform 80ms",
+    "&:hover": { bgcolor: hover, color: dark ? "#f0f3f6" : "#111827" },
+    "&:active": { bgcolor: press, transform: "scale(0.94)" },
+    "&.Mui-disabled": { color: ink, opacity: 0.35 },
+    "&.Mui-focusVisible": {
+      outline: `2px solid ${theme.palette.primary.main}`,
+      outlineOffset: 1,
+    },
+    "& svg": { fontSize: 18 },
   };
+  const divider = (
+    <Box
+      aria-hidden
+      sx={{
+        width: "1px",
+        height: 18,
+        mx: "3px",
+        bgcolor: dark ? "#3a414c" : "#e3e7ec",
+      }}
+    />
+  );
+
   return (
     <Panel
       position="top-right"
       style={{
+        ...glass(dark),
         display: "flex",
-        gap: 6,
-        margin: 10,
-        marginRight: 10 + offsetRight,
+        alignItems: "center",
+        gap: 2,
+        padding: 3,
+        margin: 12,
+        marginRight: 12 + offsetRight,
       }}
     >
-      <Tooltip title="Zoom in">
-        <IconButton size="small" onClick={onZoomIn} sx={buttonSx}>
-          <ZoomInIcon fontSize="small" />
-        </IconButton>
-      </Tooltip>
-      <Tooltip title="Zoom out">
-        <IconButton size="small" onClick={onZoomOut} sx={buttonSx}>
-          <ZoomOutIcon fontSize="small" />
-        </IconButton>
-      </Tooltip>
-      <Tooltip title="Fit to view">
-        <IconButton size="small" onClick={onFitView} sx={buttonSx}>
-          <FitScreenIcon fontSize="small" />
-        </IconButton>
-      </Tooltip>
+      <Box
+        role="toolbar"
+        aria-label="Zoom"
+        sx={{ display: "flex", alignItems: "center", gap: "2px" }}
+      >
+        <Tooltip title="Zoom out" placement="bottom">
+          {/* a span keeps the tooltip working on a disabled button */}
+          <span>
+            <IconButton
+              aria-label="Zoom out"
+              onClick={onZoomOut}
+              disabled={atMin}
+              sx={buttonSx}
+            >
+              <RemoveRoundedIcon />
+            </IconButton>
+          </span>
+        </Tooltip>
+        <Tooltip
+          title={percent === 100 ? "Actual size" : "Back to 100%"}
+          placement="bottom"
+        >
+          <Box
+            component="button"
+            type="button"
+            aria-label={`Zoom ${percent}%, back to 100%`}
+            onClick={() => zoomTo(1, { duration: 200 })}
+            sx={{
+              ...buttonSx,
+              width: 52,
+              border: 0,
+              bgcolor: "transparent",
+              cursor: "pointer",
+              fontFamily: "inherit",
+              fontSize: 12,
+              fontWeight: 600,
+              letterSpacing: "0.01em",
+              fontVariantNumeric: "tabular-nums",
+              "&:focus-visible": {
+                outline: `2px solid ${theme.palette.primary.main}`,
+                outlineOffset: 1,
+              },
+            }}
+          >
+            {percent}%
+          </Box>
+        </Tooltip>
+        <Tooltip title="Zoom in" placement="bottom">
+          <span>
+            <IconButton
+              aria-label="Zoom in"
+              onClick={onZoomIn}
+              disabled={atMax}
+              sx={buttonSx}
+            >
+              <AddRoundedIcon />
+            </IconButton>
+          </span>
+        </Tooltip>
+        {divider}
+        <Tooltip title="Fit the whole chart" placement="bottom">
+          <IconButton
+            aria-label="Fit the whole chart"
+            onClick={onFitView}
+            sx={buttonSx}
+          >
+            <FitScreenRoundedIcon />
+          </IconButton>
+        </Tooltip>
+      </Box>
     </Panel>
   );
 };
 
 const LEGEND: Kind[] = ["task", "sequential", "parallel", "condition", "loop"];
 
-/** Legend card in the canvas' top-left corner. */
-export const LegendPanel: React.FC = () => {
+/**
+ * Legend in the canvas' top-left corner. It opens as a row of colored dots,
+ * so it shows the kinds without covering the chart; picking one highlights
+ * the steps of that kind and dims the rest.
+ */
+export const LegendPanel: React.FC<{
+  activeKind: Kind | null;
+  onToggleKind: (kind: Kind) => void;
+}> = ({ activeKind, onToggleKind }) => {
   const theme = useTheme();
   const dark = theme.palette.mode === "dark";
+  const [open, setOpen] = useState(false);
   return (
     <Panel
       position="top-left"
-      style={{ ...glass(dark), margin: 12, padding: "12px 16px 14px" }}
+      style={{
+        ...glass(dark),
+        margin: 12,
+        padding: open ? "10px 12px 12px" : "4px 8px",
+      }}
     >
-      <PanelTitle>Legend</PanelTitle>
-      <Box sx={{ display: "flex", flexDirection: "column", gap: 1, mt: 1 }}>
-        {LEGEND.map((kind) => (
-          <Box
-            key={kind}
-            sx={{ display: "flex", alignItems: "center", gap: 1.25 }}
-          >
-            <Box
-              sx={{
-                width: 26,
-                height: 26,
-                borderRadius: "7px",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                bgcolor: alpha(kindColor(kind, dark), dark ? 0.2 : 0.12),
-                color: kindColor(kind, dark),
-              }}
-            >
-              <KindIcon kind={kind} size={16} />
-            </Box>
-            <Typography
-              sx={{ fontSize: 13, fontWeight: 500 }}
-              color="text.primary"
-            >
-              {KIND_LABEL[kind]}
-            </Typography>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+        {!open && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.6 }}>
+            {LEGEND.map((kind) => {
+              const color = kindColor(kind, dark);
+              const active = activeKind === kind;
+              const dim = activeKind !== null && !active;
+              return (
+                <Tooltip key={kind} title={KIND_LABEL[kind]} arrow>
+                  <Box
+                    component="button"
+                    type="button"
+                    aria-label={`${KIND_LABEL[kind]} steps`}
+                    aria-pressed={active}
+                    onClick={() => onToggleKind(kind)}
+                    sx={{
+                      width: 14,
+                      height: 14,
+                      p: 0,
+                      borderRadius: "50%",
+                      cursor: "pointer",
+                      bgcolor: color,
+                      opacity: dim ? 0.3 : 1,
+                      border: `1.5px solid ${active ? (dark ? "#e8eaed" : "#1f2937") : "transparent"}`,
+                      transition: "opacity 120ms",
+                    }}
+                  />
+                </Tooltip>
+              );
+            })}
           </Box>
-        ))}
+        )}
+        {open && <PanelTitle>Legend</PanelTitle>}
+        <IconButton
+          size="small"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={open ? "Collapse legend" : "Expand legend"}
+          sx={{ p: 0.25, ml: open ? "auto" : 0.25 }}
+        >
+          {open ? (
+            <ExpandLessIcon fontSize="small" />
+          ) : (
+            <ExpandMoreIcon fontSize="small" />
+          )}
+        </IconButton>
       </Box>
+      {open && (
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, mt: 0.75 }}>
+          {LEGEND.map((kind) => {
+            const color = kindColor(kind, dark);
+            const active = activeKind === kind;
+            const dim = activeKind !== null && !active;
+            return (
+              <Box
+                key={kind}
+                component="button"
+                type="button"
+                aria-pressed={active}
+                onClick={() => onToggleKind(kind)}
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 1,
+                  px: 0.75,
+                  py: 0.5,
+                  border: 0,
+                  borderRadius: "7px",
+                  cursor: "pointer",
+                  textAlign: "left",
+                  bgcolor: active ? alpha(color, dark ? 0.22 : 0.12) : "transparent",
+                  opacity: dim ? 0.55 : 1,
+                  transition: "background 120ms, opacity 120ms",
+                  "&:hover": { bgcolor: alpha(color, dark ? 0.16 : 0.08) },
+                }}
+              >
+                <Box
+                  sx={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: "6px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    bgcolor: alpha(color, dark ? 0.2 : 0.12),
+                    color,
+                  }}
+                >
+                  <KindIcon kind={kind} size={14} />
+                </Box>
+                <Typography
+                  sx={{ fontSize: 12.5, fontWeight: active ? 700 : 500 }}
+                  color="text.primary"
+                >
+                  {KIND_LABEL[kind]}
+                </Typography>
+              </Box>
+            );
+          })}
+        </Box>
+      )}
     </Panel>
   );
 };
@@ -243,8 +432,8 @@ export const FlowMiniMap: React.FC = () => {
       maskColor={dark ? "rgba(21, 24, 28, 0.65)" : "rgba(226, 231, 237, 0.7)"}
       style={{
         margin: 12,
-        width: 180,
-        height: 120,
+        width: 200,
+        height: 134,
         overflow: "hidden",
         borderRadius: 10,
         border: `1px solid ${dark ? "#343a44" : "#e3e7ec"}`,

@@ -13,6 +13,7 @@ const task = (s: ProposalStep, i: number): IActivity => ({
   name: s.title,
   type: "task",
   partId: s.id,
+  ...(s.instruction ? { instruction: s.instruction } : {}),
 });
 
 export function proposalToAlgorithm(
@@ -86,7 +87,12 @@ export function algorithmToProposal(alg: IAlgorithm): {
   const unbound: string[] = [];
   const walk = (a: IActivity) => {
     if (a.type === "task") {
-      if (a.partId) steps.push({ id: a.partId, title: a.name });
+      if (a.partId)
+        steps.push({
+          id: a.partId,
+          title: a.name,
+          ...(a.instruction ? { instruction: a.instruction } : {}),
+        });
       else unbound.push(a.name);
     }
     for (const c of a.sub_activities || []) walk(c);
@@ -121,7 +127,11 @@ export function applyPartsToAlgorithm(
       const s = want.get(a.partId);
       if (!s) return null;
       seen.add(a.partId);
-      return { ...a, name: s.title };
+      return {
+        ...a,
+        name: s.title,
+        ...(s.instruction !== undefined ? { instruction: s.instruction } : {}),
+      };
     }
     const kids = (a.sub_activities || [])
       .map(prune)

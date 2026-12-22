@@ -272,12 +272,12 @@ const SearchSideBar = ({
   const resultsPanelSx = {
     position: "absolute",
     top: "calc(100% + 6px)",
-    left: "12px",
-    right: "12px",
+    left: "10px",
+    right: "10px",
     zIndex: (theme: any) => theme.zIndex.modal + 1,
     // Tall panel: use most of the viewport so many results are visible (inner list scrolls)
-    height: "calc(100vh - 88px)",
-    maxHeight: "calc(100vh - 88px)",
+    height: "calc(100vh - 118px)",
+    maxHeight: "calc(100vh - 118px)",
     overflow: "hidden",
     display: "flex",
     flexDirection: "column",
@@ -308,7 +308,7 @@ const SearchSideBar = ({
         maxHeight: "fit-content",
         borderRadius: "32px",
         /*         border: isFocused ? "1px solid gray" : "", */
-        mt: "5px",
+        mt: "8px",
         zIndex: isListOpen || loadingSearchResult ? 1400 : 2,
       }}
     >
@@ -344,14 +344,15 @@ const SearchSideBar = ({
                 theme.palette.mode === "dark"
                   ? "rgba(255, 255, 255, 0.22)"
                   : "rgba(15, 23, 42, 0.16)",
-              fontSize: "16px",
+              // 16px on phones: iOS zooms the page into anything smaller
+              fontSize: { xs: "16px", md: "15px" },
               borderRadius: "999px",
               backgroundColor: (theme) =>
                 theme.palette.mode === "dark"
                   ? "rgba(5, 5, 5, 0.86)"
                   : "rgba(255, 255, 255, 0.92)",
-              padding: "10px 14px",
-              minHeight: "56px",
+              padding: "0 12px",
+              height: "40px",
               transition:
                 "background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease",
               backdropFilter: "blur(12px)",
@@ -393,7 +394,7 @@ const SearchSideBar = ({
               <InputAdornment position="start" sx={{ mr: 0, ml: 0 }}>
                 <IconButton
                   sx={{
-                    mr: 1.5,
+                    mr: "8px",
                     p: 0,
                     cursor: "default",
                     color: (theme) =>
@@ -404,7 +405,7 @@ const SearchSideBar = ({
                   disableRipple
                   tabIndex={-1}
                 >
-                  <SearchIcon />
+                  <SearchIcon sx={{ fontSize: 20 }} />
                 </IconButton>
               </InputAdornment>
             ),
@@ -478,8 +479,7 @@ const SearchSideBar = ({
           },
         }}
         sx={{
-          px: 1.5,
-          py: 1.25,
+          px: "10px",
           position: "relative",
           zIndex: (theme) => theme.zIndex.modal + 2,
           borderBottom: "none",

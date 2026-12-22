@@ -8,6 +8,8 @@ export type FlowKind = "sequence" | "loop" | "parallel" | "conditional";
 export type ProposalStep = {
   id: string;
   title: string;
+  /** The instruction behind this step of an AI-skill flow, when one is given. */
+  instruction?: string;
   role?: string;
   /** A part that is not a node yet: created when the review is applied,
    * under `parent` when one was picked. */
@@ -39,6 +41,8 @@ export type SkillFlowchart = {
   skillName: string;
   /** A readable title for the skill; skillName is the catalog's short name. */
   skillTitle?: string;
+  /** The skill's type from the SkillsMP catalog (its category, e.g. "Sales & Marketing"), when known. */
+  skillType?: string;
   skillId?: string;
   author?: string;
   sourceUrl?: string;

@@ -10,13 +10,7 @@ import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import StopIcon from "@mui/icons-material/Stop";
 import AddIcon from "@mui/icons-material/Add";
 import ErrorOutlineIcon from "@mui/icons-material/ErrorOutline";
-import {
-  FlowNode,
-  FlowNodeData,
-  Kind,
-  TAB_DX,
-  kindColor,
-} from "./FlowGenerator";
+import { FlowNode, Kind, branchColor, kindColor } from "./FlowGenerator";
 import { useFlowEdit } from "./editContext";
 
 type Props = NodeProps<FlowNode>;
@@ -104,6 +98,16 @@ const ellipsis = {
   whiteSpace: "nowrap" as const,
 };
 
+/** Underlines are pointless on wrapped titles; clamp instead of ellipsizing. */
+const clamp = (lines: number) => ({
+  display: "-webkit-box",
+  WebkitLineClamp: lines,
+  WebkitBoxOrient: "vertical" as const,
+  overflow: "hidden",
+  whiteSpace: "normal" as const,
+  overflowWrap: "anywhere" as const,
+});
+
 /** "Needs setup" marker for steps missing a name or an expression (edit mode). */
 const SetupChip: React.FC = () => {
   const s = useSurface();
@@ -155,6 +159,39 @@ export const KindTile: React.FC<{ kind: Kind; size?: number }> = ({
   );
 };
 
+/** The step's number on the flow, so a reader can follow the order. */
+const StepBadge: React.FC<{ index?: number }> = ({ index }) => {
+  const s = useSurface();
+  if (!index) return null;
+  return (
+    <Box
+      sx={{
+        position: "absolute",
+        top: -8,
+        left: -8,
+        zIndex: 2,
+        minWidth: 18,
+        height: 18,
+        px: "4px",
+        borderRadius: 999,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        fontSize: 9.5,
+        fontWeight: 700,
+        fontFamily: "monospace",
+        color: s.muted,
+        bgcolor: s.dark ? "#1d2229" : "#ffffff",
+        border: `1px solid ${s.dark ? "#3a414b" : "#dde3e9"}`,
+        boxShadow: "0 1px 2px rgba(0,0,0,0.18)",
+      }}
+    >
+      {index}
+    </Box>
+  );
+};
+
+/** The performance model's step id; only while editing. */
 const IdChip: React.FC<{ id?: string }> = ({ id }) => {
   const s = useSurface();
   if (!id) return null;
@@ -202,8 +239,8 @@ const Caption: React.FC<{
   subtitle?: React.ReactNode;
   subtitleTip?: string;
   needsSetup?: boolean;
-  titleColor?: string;
-}> = ({ title, subtitle, subtitleTip, needsSetup, titleColor }) => {
+  lines?: number;
+}> = ({ title, subtitle, subtitleTip, needsSetup, lines = 1 }) => {
   const s = useSurface();
   return (
     <Box sx={{ minWidth: 0, flex: 1 }}>
@@ -212,9 +249,9 @@ const Caption: React.FC<{
           sx={{
             fontSize: 13,
             fontWeight: 600,
-            lineHeight: 1.25,
-            color: titleColor ?? s.title,
-            ...ellipsis,
+            lineHeight: 1.24,
+            color: s.title,
+            ...clamp(lines),
           }}
         >
           {title || "Untitled"}
@@ -224,12 +261,12 @@ const Caption: React.FC<{
         <Box sx={{ mt: 0.3 }}>
           <SetupChip />
         </Box>
-      ) : (
+      ) : subtitle ? (
         <Tooltip title={subtitleTip ?? ""} placement="bottom" arrow>
           <Typography
             component="div"
             sx={{
-              fontSize: 11,
+              fontSize: 10.5,
               lineHeight: 1.3,
               mt: 0.25,
               color: s.muted,
@@ -239,19 +276,30 @@ const Caption: React.FC<{
             {subtitle}
           </Typography>
         </Tooltip>
-      )}
+      ) : null}
     </Box>
   );
 };
 
 const Code: React.FC<{ children: string }> = ({ children }) => (
-  <Box component="span" sx={{ fontFamily: "monospace", fontSize: 10.5 }}>
+  <Box
+    component="span"
+    sx={{
+      fontFamily: "monospace",
+      fontSize: 10.5,
+      px: "4px",
+      py: "1px",
+      borderRadius: "4px",
+      background: "rgba(127,127,127,0.12)",
+    }}
+  >
     {children}
   </Box>
 );
 
 export const TaskNode: React.FC<Props> = ({ data, selected }) => {
   const s = useSurface();
+  const { editing } = useFlowEdit();
   const color = kindColor(data.kind, s.dark);
   return (
     <Box
@@ -260,87 +308,106 @@ export const TaskNode: React.FC<Props> = ({ data, selected }) => {
         display: "flex",
         alignItems: "center",
         gap: 1.25,
-        px: 1.25,
+        px: 1.5,
       }}
     >
       <Ports />
+      {!editing && <StepBadge index={data.stepIndex} />}
       <KindTile kind={data.kind} />
       <Caption
         title={data.label}
-        subtitle={KIND_LABEL[data.kind]}
+        subtitle={editing ? KIND_LABEL[data.kind] : undefined}
+        lines={editing ? 1 : 2}
         needsSetup={data.needsSetup}
       />
-      <IdChip id={data.activityId} />
+      {editing && <IdChip id={data.activityId} />}
     </Box>
   );
 };
 
-/** Condition card: header row plus "If" / "Else" tabs the branches leave from. */
+/** Condition card: header row plus colored "If" / "Else" branches below it. */
 export const DecisionNode: React.FC<Props> = ({ data, selected }) => {
   const s = useSurface();
+  const { editing } = useFlowEdit();
   const color = kindColor("condition", s.dark);
-  const tab = (label: string, side: "left" | "right") => (
+  const ifColor = branchColor("if", s.dark);
+  const elseColor = branchColor("else", s.dark);
+  const tab = (label: string, tabColor: string, side: "if" | "else") => (
     <Box
       sx={{
-        position: "absolute",
-        bottom: 6,
-        left: `calc(50% ${side === "left" ? "-" : "+"} ${TAB_DX}px)`,
-        transform: "translateX(-50%)",
-        width: 100,
-        height: 24,
+        flex: 1,
+        height: 30,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: "7px",
-        fontSize: 11.5,
-        fontWeight: 600,
-        color,
-        bgcolor: s.dark ? "rgba(0,0,0,0.3)" : "#fff",
-        border: `1px solid ${alpha(color, 0.45)}`,
+        gap: 0.6,
+        fontSize: 11,
+        fontWeight: 700,
+        letterSpacing: 0.3,
+        color: tabColor,
+        bgcolor: alpha(tabColor, s.dark ? 0.1 : 0.06),
+        ...(side === "if" && {
+          borderRight: `1px solid ${alpha(color, s.dark ? 0.3 : 0.22)}`,
+        }),
       }}
     >
+      <Box
+        sx={{
+          width: 6,
+          height: 6,
+          borderRadius: "50%",
+          bgcolor: tabColor,
+        }}
+      />
       {label}
     </Box>
   );
   return (
-    <Box sx={cardSx(s, color, selected)}>
+    <Box sx={{ ...cardSx(s, color, selected), overflow: "hidden" }}>
       <Ports />
+      {!editing && <StepBadge index={data.stepIndex} />}
       <Box
         sx={{
           display: "flex",
           alignItems: "center",
           gap: 1.25,
-          px: 1.25,
-          height: 58,
+          px: 1.5,
+          height: 72,
         }}
       >
         <KindTile kind="condition" />
         <Caption
           title={data.label}
-          subtitle={
-            data.condition ? <Code>{data.condition}</Code> : "Condition"
-          }
+          subtitle={data.condition ? <Code>{data.condition}</Code> : "Condition"}
           subtitleTip={data.condition}
+          lines={1}
           needsSetup={data.needsSetup}
         />
-        <IdChip id={data.activityId} />
+        {editing && <IdChip id={data.activityId} />}
       </Box>
-      {tab("If", "left")}
-      {tab("Else", "right")}
+      <Box
+        sx={{
+          display: "flex",
+          borderTop: `1px solid ${alpha(color, s.dark ? 0.3 : 0.22)}`,
+        }}
+      >
+        {tab("If", ifColor, "if")}
+        {tab("Else", elseColor, "else")}
+      </Box>
     </Box>
   );
 };
 
-/** Loop body or named sequence: a tinted region with a header chip. Selectable in edit mode. */
+/**
+ * Loop body or named sequence: a tinted region whose header chip sits on the
+ * region's top border, so it costs the flow no extra height.
+ */
 export const FrameNode: React.FC<Props> = ({ data, selected }) => {
   const s = useSurface();
+  const { editing } = useFlowEdit();
   const color = kindColor(data.kind, s.dark);
   const loop = data.kind === "loop";
-  const subtitle = loop
-    ? data.condition
-      ? `while (${data.condition})`
-      : "Loop"
-    : "Sequence";
+  const title = data.label || KIND_LABEL[data.kind];
   return (
     <Box
       sx={{
@@ -355,16 +422,36 @@ export const FrameNode: React.FC<Props> = ({ data, selected }) => {
       <Box
         sx={{
           position: "absolute",
-          top: 8,
-          left: 10,
+          top: -13,
+          left: 12,
           display: "flex",
           alignItems: "center",
-          gap: 0.8,
-          maxWidth: "calc(100% - 20px)",
+          gap: 0.7,
+          maxWidth: "calc(100% - 24px)",
+          height: 26,
+          px: 0.9,
+          borderRadius: "8px",
+          bgcolor: s.dark ? "#1a1f25" : "#ffffff",
+          border: `1px solid ${alpha(color, s.dark ? 0.5 : 0.4)}`,
+          boxShadow: s.card.boxShadow,
         }}
       >
-        <KindTile kind={data.kind} size={24} />
-        <Box sx={{ minWidth: 0 }}>
+        {!editing && data.stepIndex && (
+          <Typography
+            sx={{
+              fontSize: 9.5,
+              fontWeight: 700,
+              fontFamily: "monospace",
+              color: s.muted,
+            }}
+          >
+            {data.stepIndex}
+          </Typography>
+        )}
+        <Box sx={{ display: "flex", color }}>
+          <KindIcon kind={data.kind} size={14} />
+        </Box>
+        <Tooltip title={title} placement="top" arrow>
           <Typography
             sx={{
               fontSize: 12,
@@ -374,24 +461,28 @@ export const FrameNode: React.FC<Props> = ({ data, selected }) => {
               ...ellipsis,
             }}
           >
-            {data.label || KIND_LABEL[data.kind]}
+            {title}
           </Typography>
-          {data.needsSetup ? (
-            <SetupChip />
-          ) : (
+        </Tooltip>
+        {loop && data.condition && (
+          <Tooltip
+            title={`Repeats while ${data.condition}`}
+            placement="top"
+            arrow
+          >
             <Typography
               sx={{
                 fontSize: 10.5,
-                lineHeight: 1.2,
+                fontFamily: "monospace",
                 color: s.muted,
-                fontFamily: loop && data.condition ? "monospace" : undefined,
                 ...ellipsis,
               }}
             >
-              {subtitle}
+              while {data.condition}
             </Typography>
-          )}
-        </Box>
+          </Tooltip>
+        )}
+        {data.needsSetup && <SetupChip />}
       </Box>
     </Box>
   );
@@ -455,6 +546,7 @@ export const MergeNode: React.FC<Props> = () => (
 export const TerminalNode: React.FC<Props> = ({ data }) => {
   const s = useSurface();
   const end = data.variant === "end";
+  const color = end ? branchColor("else", s.dark) : branchColor("if", s.dark);
   return (
     <Box
       sx={{
@@ -467,16 +559,18 @@ export const TerminalNode: React.FC<Props> = ({ data }) => {
         justifyContent: "center",
         gap: 0.6,
         borderRadius: 999,
+        border: `1px solid ${alpha(color, s.dark ? 0.5 : 0.4)}`,
+        bgcolor: alpha(color, s.dark ? 0.12 : 0.06),
         color: s.title,
       }}
     >
       <Ports />
       {end ? (
-        <StopIcon sx={{ fontSize: 16, color: s.muted }} />
+        <StopIcon sx={{ fontSize: 14, color }} />
       ) : (
-        <PlayArrowIcon sx={{ fontSize: 18, color: s.muted }} />
+        <PlayArrowIcon sx={{ fontSize: 15, color }} />
       )}
-      <Typography sx={{ fontSize: 12, fontWeight: 700, letterSpacing: 0.3 }}>
+      <Typography sx={{ fontSize: 11.5, fontWeight: 700, letterSpacing: 0.3 }}>
         {data.label}
       </Typography>
     </Box>

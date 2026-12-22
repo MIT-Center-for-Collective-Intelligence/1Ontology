@@ -1,0 +1,107 @@
+.flow {
+  background: transparent;
+}
+
+/* Labels are measured at their boldest weight, so one drawn lighter leaves
+   some room: centring splits it between the two sides. */
+.node {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  border-style: solid;
+  border-radius: 16px;
+  font: 500 14px/18px Roboto, "Helvetica Neue", Arial, sans-serif;
+  white-space: pre;
+  cursor: pointer;
+  outline: none;
+  transition: filter 120ms ease;
+}
+
+.dark .node:hover {
+  filter: brightness(1.15);
+}
+
+.light .node:hover {
+  filter: brightness(0.97);
+}
+
+.node:focus-visible {
+  outline: 2px solid;
+  outline-offset: 2px;
+}
+
+.dark .node:focus-visible {
+  outline-color: #90caf9;
+}
+
+.light .node:focus-visible {
+  outline-color: #1976d2;
+}
+
+.label {
+  white-space: pre;
+}
+
+.handle {
+  width: 1px !important;
+  height: 1px !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.badge {
+  position: absolute;
+  left: calc(100% + 5px);
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 9px;
+  font: 600 11px/18px Roboto, "Helvetica Neue", Arial, sans-serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 120ms ease;
+}
+
+.badgeIcon {
+  display: block;
+  font-size: 14px !important;
+}
+
+/* Hidden children: no fill, a dashed border, and quieter than a node. */
+.more {
+  font-style: italic;
+}
+
+.badge:hover {
+  filter: brightness(1.15);
+}
+
+.badge:focus-visible {
+  outline: 2px solid;
+  outline-offset: 2px;
+}
+
+.flow :global(.react-flow__edge-path) {
+  pointer-events: none;
+}
+
+.flow :global(.react-flow__pane) {
+  cursor: grab;
+}
+
+.flow :global(.react-flow__pane.dragging) {
+  cursor: grabbing;
+}

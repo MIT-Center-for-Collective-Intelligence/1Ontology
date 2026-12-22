@@ -19,7 +19,7 @@ import StarIcon from "@mui/icons-material/Star";
 import WarningAmberIcon from "@mui/icons-material/WarningAmber";
 import { ReactFlowProvider } from "@xyflow/react";
 import ReactMarkdown from "react-markdown";
-import { IAlgorithm } from "@components/types/INode";
+import { IActivity, IAlgorithm } from "@components/types/INode";
 import { User } from "@components/types/IAuth";
 import {
   AlgorithmProposal,
@@ -236,7 +236,9 @@ const SkillFlowcharts = ({
                 return;
               exit.onExit();
             }}
-            startIcon={<ArrowBackRoundedIcon sx={{ fontSize: "17px !important" }} />}
+            startIcon={
+              <ArrowBackRoundedIcon sx={{ fontSize: "17px !important" }} />
+            }
             sx={{ ...faceSx(), ml: "auto", textTransform: "none" }}
           >
             {exit.label}
@@ -308,6 +310,93 @@ const SkillFlowcharts = ({
   );
 };
 
+/**
+ * The instruction behind a task card picked in the flow. Its text comes from the
+ * proposal and is shown as text only. The activity match may still be unresolved:
+ * the flow can be approved either way, and the step is saved as written.
+ */
+const StepInstruction = ({
+  task,
+  pending,
+  matchedTitle,
+  dark,
+  onApprove,
+  onClose,
+}: {
+  task: IActivity;
+  pending: boolean;
+  matchedTitle: string | null;
+  dark: boolean;
+  onApprove: () => void;
+  onClose: () => void;
+}) => {
+  const { colors, gh, faceSx, filledSx } = reviewStyles(dark);
+  const instruction = task.instruction?.trim();
+  return (
+    <Panel
+      title="Step instruction"
+      titleId={`skill-step-instruction-${task.id}`}
+      dark={dark}
+      actions={
+        <>
+          {pending && (
+            <Button
+              size="small"
+              disableElevation
+              sx={filledSx(gh.green, gh.greenHover)}
+              onClick={onApprove}
+            >
+              Approve flow
+            </Button>
+          )}
+          <Button size="small" sx={faceSx()} onClick={onClose}>
+            Close step
+          </Button>
+        </>
+      }
+    >
+      <Typography sx={{ ...T.title, overflowWrap: "anywhere" }}>
+        {task.name}
+      </Typography>
+      <Box
+        data-testid="activity-match"
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "6px",
+          mt: "10px",
+          ...T.small,
+          fontWeight: 500,
+          color: matchedTitle ? colors.ok : colors.warn,
+        }}
+      >
+        {matchedTitle
+          ? `Matched activity: ${matchedTitle}`
+          : "Activity match unresolved — this step is not linked to an activity"}
+      </Box>
+      {!matchedTitle && pending && (
+        <Typography sx={{ ...T.small, color: "text.secondary", mt: "4px" }}>
+          You can still approve the flow; the step is kept as written.
+        </Typography>
+      )}
+      <Typography
+        data-testid="step-instruction"
+        sx={{
+          fontSize: 14,
+          lineHeight: 1.65,
+          mt: "14px",
+          maxWidth: READABLE,
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+        }}
+      >
+        {instruction || "No separate instruction was recorded for this step."}
+      </Typography>
+    </Panel>
+  );
+};
+
 /** One skill flowchart: its origin, its answer, its context and its flow. */
 const SkillCard = ({
   p,
@@ -330,6 +419,12 @@ const SkillCard = ({
   const { colors, gh, faceSx, filledSx } = reviewStyles(dark);
   // The flow being edited; null while it is only looked at.
   const [draft, setDraft] = useState<IAlgorithm | null>(null);
+  const [task, setTask] = useState<IActivity | null>(null);
+  const editing = !!draft;
+  // Leaving the tab or starting an edit closes the step instruction.
+  useEffect(() => {
+    if (!shown || editing) setTask(null);
+  }, [shown, editing]);
   const flowRef = useRef<HTMLDivElement>(null);
   const [rejecting, setRejecting] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -459,7 +554,12 @@ const SkillCard = ({
 
   return (
     <Stack gap="16px">
-      <Panel title="Title" titleId={`skill-title-${p.id}`} actions={actions} dark={dark}>
+      <Panel
+        title="Title"
+        titleId={`skill-title-${p.id}`}
+        actions={actions}
+        dark={dark}
+      >
         <Box
           sx={{
             display: "flex",
@@ -507,7 +607,11 @@ const SkillCard = ({
               <Box
                 component="span"
                 aria-label={plural(stars, "star", "stars")}
-                sx={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+                sx={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                }}
               >
                 <StarIcon aria-hidden sx={{ fontSize: 15, color: "#e3b341" }} />
                 {stars.toLocaleString()}
@@ -794,7 +898,11 @@ const SkillCard = ({
                   >
                     Save and accept
                   </Button>
-                  <Button size="small" sx={faceSx()} onClick={() => setDraft(null)}>
+                  <Button
+                    size="small"
+                    sx={faceSx()}
+                    onClick={() => setDraft(null)}
+                  >
                     Close
                   </Button>
                 </>
@@ -816,10 +924,29 @@ const SkillCard = ({
                   : undefined
               }
               onChange={setDraft}
+              onTaskSelect={setTask}
             />
           )}
         </Panel>
       </Box>
+      {task && !draft && (
+        <StepInstruction
+          task={task}
+          pending={pending}
+          matchedTitle={
+            task.partId
+              ? (partOptionsFor(p.nodeId, []).find((o) => o.id === task.partId)
+                  ?.title ?? task.partId)
+              : null
+          }
+          dark={dark}
+          onApprove={() => {
+            onDecide("accepted");
+            setTask(null);
+          }}
+          onClose={() => setTask(null)}
+        />
+      )}
     </Stack>
   );
 };
@@ -947,7 +1074,9 @@ const Confidence = ({
           : colors.bad;
   return (
     <Box sx={{ display: "flex", alignItems: "center", gap: "10px" }}>
-      <Typography sx={{ ...T.text, color: "text.secondary", whiteSpace: "nowrap" }}>
+      <Typography
+        sx={{ ...T.text, color: "text.secondary", whiteSpace: "nowrap" }}
+      >
         Placement confidence{" "}
         <Box component="strong" sx={{ color: "text.primary", fontWeight: 600 }}>
           {text}
@@ -1014,8 +1143,7 @@ const rawSkillUrl = (sourceUrl: string | null): string | null => {
     const [owner, repo, blob, ref, ...rest] = u.pathname
       .split("/")
       .filter(Boolean);
-    if (!owner || !repo || blob !== "blob" || !ref || !rest.length)
-      return null;
+    if (!owner || !repo || blob !== "blob" || !ref || !rest.length) return null;
     return `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${rest.join("/")}`;
   } catch {
     return null;
@@ -1073,8 +1201,7 @@ const SkillMd = ({
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
-    const measure = () =>
-      setOverflows(el.scrollHeight > COLLAPSED_PX + 48);
+    const measure = () => setOverflows(el.scrollHeight > COLLAPSED_PX + 48);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -1124,10 +1251,18 @@ const SkillMd = ({
               target="_blank"
               rel="noopener noreferrer"
               underline="hover"
-              sx={{ ...T.small, display: "inline-flex", alignItems: "center", gap: "4px" }}
+              sx={{
+                ...T.small,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+              }}
             >
               SKILL.md
-              <OpenInNewIcon titleAccess="Opens in a new tab" sx={{ fontSize: 13 }} />
+              <OpenInNewIcon
+                titleAccess="Opens in a new tab"
+                sx={{ fontSize: 13 }}
+              />
             </Link>
           )}
         </>
@@ -1166,7 +1301,13 @@ const SkillMd = ({
                 overflow: "hidden",
                 color: "text.primary",
                 "& > :first-of-type": { mt: 0 },
-                "& h1": { fontSize: 18, fontWeight: 650, lineHeight: 1.35, mt: "20px", mb: "8px" },
+                "& h1": {
+                  fontSize: 18,
+                  fontWeight: 650,
+                  lineHeight: 1.35,
+                  mt: "20px",
+                  mb: "8px",
+                },
                 "& h2": {
                   fontSize: 15,
                   fontWeight: 600,
@@ -1204,14 +1345,22 @@ const SkillMd = ({
                   bgcolor: codeBg,
                   overflowX: "auto",
                 },
-                "& pre code": { p: 0, bgcolor: "transparent", overflowWrap: "normal" },
+                "& pre code": {
+                  p: 0,
+                  bgcolor: "transparent",
+                  overflowWrap: "normal",
+                },
                 "& blockquote": {
                   m: "10px 0",
                   pl: "12px",
                   borderLeft: `3px solid ${line}`,
                   color: "text.secondary",
                 },
-                "& hr": { border: 0, borderTop: `1px solid ${line}`, my: "16px" },
+                "& hr": {
+                  border: 0,
+                  borderTop: `1px solid ${line}`,
+                  my: "16px",
+                },
                 "& a": { color: "primary.main" },
               }}
             >
@@ -1258,7 +1407,14 @@ const SkillMd = ({
                   }}
                 />
               }
-              sx={{ ...T.text, fontWeight: 600, mt: "8px", ml: "-6px", px: "6px", textTransform: "none" }}
+              sx={{
+                ...T.text,
+                fontWeight: 600,
+                mt: "8px",
+                ml: "-6px",
+                px: "6px",
+                textTransform: "none",
+              }}
             >
               {open ? "Show less" : "Show the full SKILL.md"}
             </Button>
@@ -1278,12 +1434,14 @@ const SkillCanvas = ({
   editing,
   parts,
   onChange,
+  onTaskSelect,
 }: {
   algorithm: IAlgorithm;
   dark: boolean;
   editing: boolean;
   parts?: PartOption[];
   onChange: (next: IAlgorithm) => void;
+  onTaskSelect?: (step: IActivity | null) => void;
 }) => {
   // The canvas reads a performance model as Markdown, which could load
   // remote images, so a skill's is shown under it as text and is put back on
@@ -1306,6 +1464,7 @@ const SkillCanvas = ({
           parts={parts}
           maxHeight={SKILL_CANVAS_MAX}
           miniMap={false}
+          onTaskSelect={editing ? undefined : onTaskSelect}
           // looking at a flow never changes it
           onChange={
             editing

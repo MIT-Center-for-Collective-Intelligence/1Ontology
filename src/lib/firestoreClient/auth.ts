@@ -69,11 +69,30 @@ export const logout = async () => {
   await signOut(getAuth());
 };
 
-// Function to get the id token of a user
-export const getIdToken = async (): Promise<string | undefined> => {
-  const auth = getAuth();
-  const token = auth.currentUser?.getIdToken(/* forceRefresh */ true);
-  return token;
+/** At most one forced token refresh per this long, across the whole page. */
+const FORCE_REFRESH_EVERY_MS = 60_000;
+let lastForcedRefresh = 0;
+
+/**
+ * The signed-in user's ID token, sent with every request to the server.
+ *
+ * The cached token is returned: Firebase renews it on its own a few minutes
+ * before it expires. A forced refresh asks Google for a brand-new token, and
+ * doing that on every request runs into the project's token quota
+ * (auth/quota-exceeded), which then blocks signing in for everyone on that
+ * project. So `forceRefresh` is honoured at most once a minute; in between,
+ * the cached token is returned.
+ */
+export const getIdToken = async (
+  forceRefresh = false,
+): Promise<string | undefined> => {
+  const user = getAuth().currentUser;
+  if (!user) return undefined;
+  const now = Date.now();
+  const force =
+    forceRefresh && now - lastForcedRefresh >= FORCE_REFRESH_EVERY_MS;
+  if (force) lastForcedRefresh = now;
+  return user.getIdToken(force);
 };
 
 // Function to retrieve an authenticated user

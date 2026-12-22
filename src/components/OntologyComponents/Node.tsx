@@ -92,7 +92,13 @@ import {
   setDoc,
   updateDoc,
 } from "firebase/firestore";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Text from "./Text";
 import useConfirmDialog from "@components/lib/hooks/useConfirmDialog";
 import {
@@ -105,6 +111,7 @@ import {
 import { NODES, NODES_LOGS } from "@components/lib/firestoreClient/collections";
 import NodeBody from "../NodBody/NodeBody";
 import NodeCompass, { compassONetKey } from "../NodBody/NodeCompass";
+import { useBackHistory } from "../NodBody/useBackHistory";
 
 import {
   generateUniqueTitle,
@@ -534,8 +541,28 @@ const Node = ({
   readOnly = false,
 }: INodeProps) => {
   const isONetNode = !!currentVisibleNode?.oNetTask;
+  // A node can have both ordinary specializations and O*NET tasks under it;
+  // they are shown as two lists, so hide an empty one but keep an empty
+  // Specializations list when there are no O*NET tasks at all.
+  const { hasRegularSpecializations, hasONetSpecializations } = useMemo(() => {
+    let regular = false;
+    let onet = false;
+    for (const collection of currentVisibleNode?.specializations || []) {
+      for (const node of collection?.nodes || []) {
+        if (relatedNodes[node.id]?.oNetTask) onet = true;
+        else regular = true;
+      }
+    }
+    return { hasRegularSpecializations: regular, hasONetSpecializations: onet };
+  }, [currentVisibleNode?.specializations, relatedNodes]);
   // The compass re-renders when this changes, so a neighbor's O*NET flag
   // arriving late still turns its text orange.
+  // The sticky title bar; the compass fits into the part of it this leaves
+  // visible once the page is scrolled.
+  const titleBarRef = useRef<HTMLDivElement | null>(null);
+  // The compass's Back history, kept here: the compass is rebuilt each time
+  // this page shows a node it has to read first, and would forget it.
+  const backHistory = useBackHistory(currentVisibleNode, navigateToNode);
   const compassKey = useMemo(
     () => compassONetKey(currentVisibleNode, relatedNodes),
     [currentVisibleNode, relatedNodes],
@@ -2022,6 +2049,7 @@ const Node = ({
       ) : (
         <>
           <Box
+            ref={titleBarRef}
             sx={{
               position: "sticky",
               top: 0,
@@ -2233,6 +2261,9 @@ const Node = ({
                     navigateToNode={navigateToNode}
                     requireModifierToZoom
                     appName={appName}
+                    coveredBy={titleBarRef}
+                    backTo={backHistory.backTo}
+                    onBack={backHistory.goBack}
                     onOpenInNavigator={
                       onOpenInNavigator
                         ? (view) =>
@@ -2307,10 +2338,19 @@ const Node = ({
                     gap: 3,
                   }}
                 >
-                  {["generalizations", "specializations"].map(
-                    (property, index) => (
+                  {["generalizations", "specializations"]
+                    .filter(
+                      (property) =>
+                        property !== "specializations" ||
+                        hasRegularSpecializations ||
+                        !hasONetSpecializations,
+                    )
+                    .map((property, index) => (
                       <StructuredProperty
                         key={property + index}
+                        specializationsView={
+                          property === "specializations" ? "regular" : "all"
+                        }
                         confirmIt={confirmIt}
                         selectedDiffNode={selectedDiffNode}
                         currentVisibleNode={currentVisibleNode}
@@ -2368,6 +2408,65 @@ const Node = ({
                     ),
                   )}
                 </Stack>
+                {/* O*NET tasks under this node, below its two link lists */}
+                {hasONetSpecializations && (
+                  <StructuredProperty
+                    confirmIt={confirmIt}
+                    selectedDiffNode={selectedDiffNode}
+                    currentVisibleNode={currentVisibleNode}
+                    editStructuredProperty={editStructuredProperty}
+                    setSelectedProperty={setSelectedProperty}
+                    navigateToNode={navigateToNode}
+                    setSnackbarMessage={setSnackbarMessage}
+                    setCurrentVisibleNode={setCurrentVisibleNode}
+                    property={"specializations"}
+                    specializationsView="onet"
+                    relatedNodes={relatedNodes}
+                    fetchNode={fetchNode}
+                    addNodesToCache={addNodesToCache}
+                    locked={locked}
+                    onGetPropertyValue={onGetPropertyValue}
+                    currentImprovement={currentImprovement}
+                    handleCloseAddLinksModel={handleCloseAddLinksModel}
+                    selectedProperty={selectedProperty}
+                    setSearchValue={setSearchValue}
+                    searchValue={searchValue}
+                    searchResultsForSelection={searchResultsForSelection}
+                    checkedItems={checkedItems}
+                    setCheckedItems={setCheckedItems}
+                    setCheckedItemsCopy={setCheckedItemsCopy}
+                    checkedItemsCopy={checkedItemsCopy}
+                    handleCloning={handleCloning}
+                    user={user}
+                    selectFromTree={selectFromTree}
+                    expandedNodes={expandedNodes}
+                    setExpandedNodes={setExpandedNodes}
+                    handleToggle={handleToggle}
+                    getPath={getPath}
+                    handleSaveLinkChanges={handleSaveLinkChanges}
+                    checkDuplicateTitle={checkDuplicateTitle}
+                    cloning={cloning}
+                    addACloneNodeQueue={addACloneNodeQueue}
+                    setClonedNodesQueue={setClonedNodesQueue}
+                    clonedNodesQueue={clonedNodesQueue}
+                    newOnes={newOnes}
+                    setNewOnes={setNewOnes}
+                    loadingIds={loadingIds}
+                    setLoadingIds={setLoadingIds}
+                    editableProperty={editableProperty}
+                    setEditableProperty={setEditableProperty}
+                    removedElements={removedElements}
+                    setRemovedElements={setRemovedElements}
+                    addedElements={addedElements}
+                    setAddedElements={setAddedElements}
+                    glowIds={glowIds}
+                    setGlowIds={setGlowIds}
+                    selectedCollection={selectedCollection}
+                    enableEdit={enableEdit}
+                    appName={appName}
+                    onInstantTreeUpdate={onInstantTreeUpdate}
+                  />
+                )}
                 {/* isPartOf and isPartOf*/}
                 <Stack
                   mt={1}

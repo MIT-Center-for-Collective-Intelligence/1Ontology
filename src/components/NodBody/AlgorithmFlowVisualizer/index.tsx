@@ -76,6 +76,8 @@ interface AlgorithmFlowVisualizerProps {
   maxHeight?: number;
   /** Whether to show the overview in the corner. */
   miniMap?: boolean;
+  /** Called with the task card picked, or null when the pick is cleared. */
+  onTaskSelect?: (step: IActivity | null) => void;
 }
 
 /**
@@ -92,6 +94,7 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
   onChange,
   maxHeight = MAX_CANVAS,
   miniMap = true,
+  onTaskSelect,
 }) => {
   const theme = useTheme();
   const { fitView, zoomIn, zoomOut } = useReactFlow();
@@ -104,15 +107,20 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
   // Selection is tracked by step id so it survives re-layouts and new inserts.
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
+  const [activeKind, setActiveKind] = useState<Kind | null>(null);
   const [insertAt, setInsertAt] = useState<{
     insert: Insert;
     anchor: HTMLElement;
   } | null>(null);
+  // Another chart starts without a focus or filter; leaving edit mode closes
+  // the kind menu.
   useEffect(() => {
-    if (!editing) {
-      setSelectedStepId(null);
-      setInsertAt(null);
-    }
+    setSelectedStepId(null);
+    setActiveKind(null);
+    onTaskSelect?.(null);
+  }, [algorithm.name, onTaskSelect]);
+  useEffect(() => {
+    if (!editing) setInsertAt(null);
   }, [editing]);
   useEffect(() => {
     if (pendingSelect === null) return;
@@ -126,7 +134,7 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
     () =>
       nodes.map((n) => {
         const type = n.type ?? "";
-        const selectable = editing && SELECTABLE_TYPES.has(type);
+        const selectable = SELECTABLE_TYPES.has(type);
         return {
           ...n,
           draggable: editing && (STEP_TYPES.has(type) || type === "frame"),
@@ -160,8 +168,78 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
     ({ nodes: picked }) => {
       const first = picked[0] as FlowNode | undefined;
       setSelectedStepId(first?.data.activityId ?? null);
+      // Picking a step shows its path; the legend's filter would hide it.
+      if (first) setActiveKind(null);
+      onTaskSelect?.((first?.data.activity as IActivity) ?? null);
     },
-    [],
+    [onTaskSelect],
+  );
+
+  const toggleKind = useCallback((kind: Kind) => {
+    setSelectedStepId(null);
+    setActiveKind((current) => (current === kind ? null : kind));
+  }, []);
+
+  /**
+   * The steps lit on the chart: the whole path through the selected step
+   * (everything before and after it), or every step of the kind picked in
+   * the legend. Null lights everything.
+   */
+  const focused = useMemo(() => {
+    if (activeKind) {
+      return new Set(
+        nodes.filter((n) => n.data.kind === activeKind).map((n) => n.id),
+      );
+    }
+    if (!selectedStepId) return null;
+    const start = nodes.find((n) => n.data.activityId === selectedStepId);
+    if (!start) return null;
+    const next = new Map<string, string[]>();
+    const previous = new Map<string, string[]>();
+    for (const e of edges) {
+      if (!next.has(e.source)) next.set(e.source, []);
+      next.get(e.source)!.push(e.target);
+      if (!previous.has(e.target)) previous.set(e.target, []);
+      previous.get(e.target)!.push(e.source);
+    }
+    const lit = new Set([start.id]);
+    const walk = (links: Map<string, string[]>) => {
+      const stack = [start.id];
+      while (stack.length) {
+        const id = stack.pop()!;
+        for (const other of links.get(id) ?? [])
+          if (!lit.has(other)) {
+            lit.add(other);
+            stack.push(other);
+          }
+      }
+    };
+    walk(next);
+    walk(previous);
+    return lit;
+  }, [activeKind, selectedStepId, nodes, edges]);
+
+  const shownNodes = useMemo(
+    () =>
+      rfNodes.map((n) => ({
+        ...n,
+        style: {
+          ...n.style,
+          opacity: !focused || focused.has(n.id) ? 1 : 0.14,
+          transition: "opacity 150ms",
+        },
+      })),
+    [rfNodes, focused],
+  );
+  const shownEdges = useMemo(
+    () =>
+      edges.map((e) => {
+        const lit =
+          (!focused || focused.has(e.source)) &&
+          (!focused || focused.has(e.target));
+        return lit ? e : { ...e, data: { ...e.data!, dimmed: true } };
+      }),
+    [edges, focused],
   );
 
   // The canvas width, taken once it stops changing: while a neighbouring
@@ -312,11 +390,16 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
           }}
         >
           <ReactFlow
-            nodes={rfNodes}
-            edges={edges}
+            nodes={shownNodes}
+            edges={shownEdges}
             onNodesChange={onNodesChange}
             onNodeDragStop={onNodeDragStop}
             onSelectionChange={onSelectionChange}
+            onPaneClick={() => {
+              setSelectedStepId(null);
+              setActiveKind(null);
+              onTaskSelect?.(null);
+            }}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             fitView
@@ -325,7 +408,7 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
             maxZoom={2}
             nodesDraggable={editing}
             nodesConnectable={false}
-            elementsSelectable={editing}
+            elementsSelectable
             selectNodesOnDrag={false}
             deleteKeyCode={null}
             zoomOnScroll={false}
@@ -340,7 +423,7 @@ const AlgorithmFlowVisualizer: React.FC<AlgorithmFlowVisualizerProps> = ({
               onZoomOut={() => zoomOut({ duration: 150 })}
               onFitView={handleFit}
             />
-            <LegendPanel />
+            <LegendPanel activeKind={activeKind} onToggleKind={toggleKind} />
             <PerformanceModelPanel algorithm={algorithm} />
             {miniMap && !panelOpen && <FlowMiniMap />}
             <Background

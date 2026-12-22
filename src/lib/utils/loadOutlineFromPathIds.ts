@@ -25,10 +25,7 @@ function unclassifiedCategoryName(): string {
 }
 
 /** Find a non-category row's tree id by Firestore nodeId. */
-function findTreeIdByNodeId(
-  items: TreeData[],
-  nodeId: string,
-): string | null {
+function findTreeIdByNodeId(items: TreeData[], nodeId: string): string | null {
   for (const item of items) {
     if (!item.category && item.nodeId === nodeId) return item.id;
     if (item.children?.length) {
@@ -140,9 +137,7 @@ export function injectMissingPathChild(
 
   if (shouldNestMissingUnderUnclassifiedCategory(parent)) {
     const catName = unclassifiedCategoryName();
-    const idx = oneLevel.findIndex(
-      (c) => c.category && c.name === catName,
-    );
+    const idx = oneLevel.findIndex((c) => c.category && c.name === catName);
     if (idx >= 0) {
       return oneLevel.map((c, i) => {
         if (i !== idx) return c;
@@ -216,6 +211,39 @@ export async function batchGetNodesByIds(
   return out;
 }
 
+/**
+ * How many children a node lists, across its collections. A node from the
+ * outline endpoint (lib/outline/outlineLevel) carries the count instead of
+ * the lists.
+ */
+export function listedChildCount(n: INode): number {
+  if (Array.isArray(n.specializations))
+    return n.specializations.reduce(
+      (total, c) => total + (c.nodes || []).length,
+      0,
+    );
+  const given = (n as { childCount?: unknown }).childCount;
+  return typeof given === "number" ? given : 0;
+}
+
+/**
+ * A node's children as the outline lists them, for telling when they
+ * change: each collection's name and its children's ids, in order, so that
+ * a child added, removed, swapped, reordered or moved to another collection
+ * changes it. The unclassified collection, which can list tens of thousands
+ * and is never listed, counts by its size only.
+ */
+export function listedChildrenKey(n: INode): string[] {
+  return (Array.isArray(n.specializations) ? n.specializations : []).map(
+    (collection) =>
+      collection.collectionName === UNCLASSIFIED_COLLECTION
+        ? `${collection.collectionName}#${(collection.nodes || []).length}`
+        : `${collection.collectionName}:${(collection.nodes || [])
+            .map((link) => link?.id ?? "")
+            .join(",")}`,
+  );
+}
+
 export function nodeHasNonEmptySpecializations(n: INode): boolean {
   if (n.specializations) {
     for (const c of n.specializations) {
@@ -265,7 +293,8 @@ function makeShallowChild(
       hasUnresolvedChildren: true,
     };
   }
-  const lazy = nodeHasNonEmptySpecializations(childNode);
+  const count = listedChildCount(childNode);
+  const lazy = count > 0;
   const row: TreeData = {
     id: `${pathBasedId}-${childId}`,
     nodeId: childId,
@@ -278,6 +307,9 @@ function makeShallowChild(
     children: lazy ? [] : undefined,
     hasUnresolvedChildren: lazy,
     outlineSpineOnly: lazy,
+    // The graph shows the count before the children are read. Not for an
+    // unclassified bucket, whose children are never listed.
+    ...(lazy && !childNode.unclassified && { childCount: count }),
     category: false,
   };
   (row as any).isMainItem = isMain;
@@ -498,8 +530,7 @@ export function buildPathTreeWithSiblings(
       };
     }
 
-    const hasKids =
-      !node.unclassified && nodeHasNonEmptySpecializations(node);
+    const hasKids = !node.unclassified && nodeHasNonEmptySpecializations(node);
     if (isLast) {
       return {
         id: treeId,
@@ -511,6 +542,7 @@ export function buildPathTreeWithSiblings(
         children: hasKids ? [] : undefined,
         hasUnresolvedChildren: hasKids,
         outlineLoadChildren: hasKids,
+        ...(hasKids && { childCount: listedChildCount(node) }),
       };
     }
 
@@ -544,12 +576,7 @@ export function buildPathTreeWithSiblings(
 
     const nextTree = build(index + 1, actualNextTreeId);
     const children = foundInSpecializations
-      ? attachChildAlongPath(
-          oneLevel,
-          actualNextTreeId,
-          nextNodeId,
-          nextTree,
-        )
+      ? attachChildAlongPath(oneLevel, actualNextTreeId, nextNodeId, nextTree)
       : injectMissingPathChild(oneLevel, node, treeId, nextTree);
 
     return {
@@ -744,9 +771,45 @@ export function replaceWithOneLevel(
       children: mergePreservedSubtrees(next, node.children) as any,
       outlineLoadChildren: false,
       outlineSpineOnly: false,
-      hasUnresolvedChildren: next.length > 0 || (node.children || []).length > 0,
+      hasUnresolvedChildren:
+        next.length > 0 || (node.children || []).length > 0,
     };
   });
+}
+
+/**
+ * Replaces a row's level with its loaded children, finding the row by `treeId`
+ * or, if the path was rebuilt meanwhile, by its non-category `nodeId`.
+ */
+export function replaceRowWithOneLevel(
+  tree: TreeData[],
+  treeId: string,
+  nodeId: string,
+  parentNode: INode,
+  childById: Record<string, INode | undefined>,
+  spineOnly: boolean,
+): TreeData[] {
+  const hasId = (nodes: TreeData[]): boolean =>
+    nodes.some((n) => n.id === treeId || (!!n.children && hasId(n.children)));
+  let targetId: string | null = null;
+  if (hasId(tree)) targetId = treeId;
+  else {
+    const find = (nodes: TreeData[]): void => {
+      for (const n of nodes) {
+        if (targetId) return;
+        if (!n.category && n.nodeId === nodeId) {
+          targetId = n.id;
+          return;
+        }
+        if (n.children) find(n.children);
+      }
+    };
+    find(tree);
+  }
+  if (!targetId) return tree;
+  return spineOnly
+    ? replaceSpineWithOneLevel(tree, targetId, parentNode, childById)
+    : replaceWithOneLevel(tree, targetId, parentNode, childById);
 }
 
 export function collectAllTreeNodeIds(

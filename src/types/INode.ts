@@ -308,6 +308,9 @@ export type TreeData = {
   outlineSpineOnly?: boolean;
   outlineLoadChildren?: boolean;
   hasUnresolvedChildren?: boolean;
+  /** How many children the node lists, while they are not loaded into the
+   * row yet (a lazy row): the graph shows it on the node. */
+  childCount?: number;
 };
 
 export interface TreeViewNode {
@@ -344,6 +347,8 @@ export interface IActivity {
   sub_activities?: IActivity[];
   /** For a task step picked from the node's parts: the part node id. */
   partId?: string;
+  /** The instruction behind the task, when the proposal carries one. */
+  instruction?: string;
 }
 
 export interface ISequentialActivity extends IActivity {

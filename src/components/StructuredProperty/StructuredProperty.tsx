@@ -168,6 +168,12 @@ type IStructuredPropertyProps = {
   deleteProperty?: Function;
   modifyProperty?: Function;
   onInstantTreeUpdate?: (updateFn: (treeData: any[]) => any[]) => void;
+  /**
+   * For `specializations`: "regular" shows the nodes that are not O*NET tasks,
+   * "onet" shows the O*NET tasks under "O*NET Activities". "all" (the
+   * default) shows the collection as stored.
+   */
+  specializationsView?: "all" | "regular" | "onet";
 };
 
 const StructuredProperty = ({
@@ -228,6 +234,7 @@ const StructuredProperty = ({
   onInstantTreeUpdate,
   inheritanceDetails,
   inheritedPartsDetails,
+  specializationsView,
 }: IStructuredPropertyProps) => {
   const theme = useTheme();
   const isMobile = useMediaQuery("(max-width:599px)");
@@ -320,13 +327,10 @@ const StructuredProperty = ({
     fetchNode,
   );
 
-  const allSpecializationsAreONet = useMemo(() => {
-    if (property !== "specializations") return false;
-    const ids = (currentVisibleNode.specializations || []).flatMap(
-      (collection) => (collection.nodes || []).map((n) => n.id),
-    );
-    return ids.length > 0 && ids.every((id) => relatedNodes[id]?.oNetTask);
-  }, [property, currentVisibleNode.specializations, relatedNodes]);
+  // A node can have both ordinary specializations and O*NET tasks under it.
+  // They are one collection in the data, shown as two lists here.
+  const isONetView =
+    property === "specializations" && specializationsView === "onet";
 
   const propertyValue: PaginatedCollection[] = useMemo(() => {
     try {
@@ -334,6 +338,15 @@ const StructuredProperty = ({
       if (property === "specializations" || property === "generalizations") {
         result =
           currentVisibleNode[property as "specializations" | "generalizations"];
+        if (property === "specializations" && specializationsView !== "all") {
+          result = (result || []).map((collection) => ({
+            ...collection,
+            nodes: (collection.nodes || []).filter((node) => {
+              const onet = !!relatedNodes[node.id]?.oNetTask;
+              return specializationsView === "onet" ? onet : !onet;
+            }),
+          }));
+        }
       } else {
         // Parts render the RESOLVED view: the ref chain resolved through
         // `partsInheritance.source` with this node's stored entries spliced in.
@@ -464,6 +477,7 @@ const StructuredProperty = ({
     property,
     resolvedParts,
     selectedDiffNode,
+    specializationsView,
     processCollectionData,
     db,
   ]);
@@ -1627,8 +1641,8 @@ const StructuredProperty = ({
                       padding: "4px",
                     }}
                   >
-                    {allSpecializationsAreONet
-                      ? "O*Net Activities"
+                    {isONetView
+                      ? "O*NET Activities"
                       : capitalizeFirstLetter(
                           DISPLAY[property] ? DISPLAY[property] : property,
                         )}
