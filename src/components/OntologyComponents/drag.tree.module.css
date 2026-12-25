@@ -109,34 +109,11 @@
     background: var(--tree-surface, transparent);
     /* Scrolling to the end of the outline does not scroll the page under it. */
     overscroll-behavior: contain;
-    /* A thin scrollbar, shown while the pointer is over the outline or the
-       keyboard is in it. */
-    scrollbar-width: thin;
-    scrollbar-color: transparent transparent;
+    scrollbar-width: none;
 }
 
-.tree:hover,
-.tree:focus-within {
-    scrollbar-color: var(--tree-scrollbar, rgba(145, 158, 171, 0.45)) transparent;
-}
-
-/* The same, in browsers without scrollbar-color (Safari). */
 .tree::-webkit-scrollbar {
-    width: 8px;
-}
-
-.tree::-webkit-scrollbar-track {
-    background: transparent;
-}
-
-.tree::-webkit-scrollbar-thumb {
-    border-radius: 4px;
-    background-color: transparent;
-}
-
-.tree:hover::-webkit-scrollbar-thumb,
-.tree:focus-within::-webkit-scrollbar-thumb {
-    background-color: var(--tree-scrollbar, rgba(145, 158, 171, 0.45));
+    display: none;
 }
 
 .row {

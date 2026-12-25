@@ -85,11 +85,22 @@ export interface AuthState {
   readonly settings: UserSettings;
   readonly isLoading: boolean;
   readonly emailVerified: boolean;
+  readonly accountError: string | null;
 }
 
 export type AuthActions = {
   dispatch: Dispatch<DispatchAuthActions>;
   handleError: (options: ErrorOptions) => void;
+  reloadAccount: () => void;
+};
+
+export type AccountLoadingAction = {
+  type: "accountLoading";
+};
+
+export type AccountFailedAction = {
+  type: "accountFailed";
+  payload: string;
 };
 
 export type ErrorOptions = {
@@ -140,6 +151,8 @@ export type SetIsLoadingAction = {
 export type DispatchAuthActions =
   | AuthLogoutSuccessAction
   | AuthLoginSuccessAction
+  | AccountLoadingAction
+  | AccountFailedAction
   | SetThemeAction
   | SetBackgroundAction
   | SetAuthUserAction

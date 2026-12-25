@@ -132,9 +132,6 @@ function OutlineView({
       "--tree-leaf-dot": isDarkMode
         ? "rgba(255, 255, 255, 0.28)"
         : "rgba(15, 23, 42, 0.25)",
-      "--tree-scrollbar": isDarkMode
-        ? "rgba(255, 255, 255, 0.22)"
-        : "rgba(15, 23, 42, 0.22)",
       // Skill rows: light lavender, apart from nodes and the orange O*Net rows.
       "--tree-skill-text": isDarkMode ? "#c4b5fd" : "#7c3aed",
       // Activities proposed by a skill, not in the ontology yet: green.

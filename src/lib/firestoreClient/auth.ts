@@ -11,7 +11,7 @@ import {
 } from "firebase/auth";
 import {
   collection,
-  getDocs,
+  getDocsFromServer,
   getFirestore,
   limit,
   query,
@@ -108,7 +108,7 @@ export const retrieveAuthenticatedUser = async (
     where("userId", "==", userId),
     limit(1),
   );
-  const userDoc = await getDocs(q);
+  const userDoc = await getDocsFromServer(q);
   if (userDoc.size !== 0) {
     const userData = userDoc.docs[0].data();
     user = {

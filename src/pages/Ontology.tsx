@@ -1766,13 +1766,15 @@ const Ontology = ({
         }
 
         if (node) {
-          window.location.hash = `${node.id}${mode}`;
-          setCurrentVisibleNode(node);
+          const opened = node;
+          window.location.hash = `${opened.id}${mode}`;
+          setCurrentVisibleNode(opened);
+          if (!(opened as any)._temporary) {
+            setRelatedNodes((prev) => ({ ...prev, [opened.id]: opened }));
+          }
         }
       } finally {
-        if (!node) {
-          setIsPageReady(true);
-        }
+        setIsPageReady(true);
 
         // Update refs
         if (isInitialLoad) {

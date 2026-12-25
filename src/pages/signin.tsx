@@ -24,6 +24,8 @@ import { signIn } from "@components/lib/firestoreClient/auth";
 import { getFirebaseFriendlyError } from "@components/lib/utils/firebaseErrors";
 import ROUTES from "@components/lib/utils/routes";
 import { NextPageWithLayout } from "@components/types/IAuth";
+import VisibilityIcon from "@mui/icons-material/Visibility";
+import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
 import { LoadingButton } from "@mui/lab";
 import {
   Alert,
@@ -31,6 +33,8 @@ import {
   Box,
   Button,
   GlobalStyles,
+  IconButton,
+  InputAdornment,
   Paper,
   TextField,
   Typography,
@@ -40,7 +44,7 @@ import { useFormik } from "formik";
 import NextLink from "next/link";
 import { useRouter } from "next/router";
 import { useSnackbar } from "notistack";
-import React, { ReactNode, useState } from "react";
+import React, { ReactNode, useEffect, useState } from "react";
 
 import * as yup from "yup";
 import { getAuth, signOut } from "firebase/auth";
@@ -92,9 +96,10 @@ const IosDotsLoader = ({
 
 const SignInPage: NextPageWithLayout = () => {
   const router = useRouter();
-  const [, { handleError }] = useAuth();
+  const [{ accountError }, { handleError, reloadAccount }] = useAuth();
   const { enqueueSnackbar, closeSnackbar } = useSnackbar();
   const [signInError, setSignInError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
 
   const initialValues: SignInFormValues = {
     email: "",
@@ -120,6 +125,7 @@ const SignInPage: NextPageWithLayout = () => {
         return;
       }
       closeSnackbar();
+      if (accountError) reloadAccount();
       //AuthLayout naturally redirects the user. This keeps the submit button loading.
       await new Promise(() => {});
     } catch (error) {
@@ -140,6 +146,13 @@ const SignInPage: NextPageWithLayout = () => {
     validationSchema,
     onSubmit: handleSignIn,
   });
+
+  const { setSubmitting } = formik;
+  useEffect(() => {
+    if (accountError) setSubmitting(false);
+  }, [accountError, setSubmitting]);
+
+  const errorMessage = signInError ?? accountError;
 
   return (
     <Box
@@ -201,10 +214,10 @@ const SignInPage: NextPageWithLayout = () => {
           }}
         />
         <form data-testid="signin-form" onSubmit={formik.handleSubmit}>
-          {signInError ? (
+          {errorMessage ? (
             <Alert
               severity="error"
-              onClose={() => setSignInError(null)}
+              onClose={signInError ? () => setSignInError(null) : undefined}
               icon={false}
               sx={{
                 mb: 3,
@@ -238,8 +251,26 @@ const SignInPage: NextPageWithLayout = () => {
                   fontSize: "0.95rem",
                 }}
               >
-                {signInError}
+                {errorMessage}
               </Typography>
+              {!signInError && (
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setSubmitting(true);
+                    reloadAccount();
+                  }}
+                  sx={{
+                    mt: 1,
+                    ml: -0.75,
+                    textTransform: "none",
+                    fontWeight: 700,
+                    color: "rgba(255,255,255,0.95)",
+                  }}
+                >
+                  Try again
+                </Button>
+              )}
             </Alert>
           ) : null}
           <TextField
@@ -290,7 +321,7 @@ const SignInPage: NextPageWithLayout = () => {
             id="password"
             name="password"
             label="Password"
-            type="password"
+            type={showPassword ? "text" : "password"}
             value={formik.values.password}
             onChange={formik.handleChange}
             onBlur={formik.handleBlur}
@@ -309,6 +340,25 @@ const SignInPage: NextPageWithLayout = () => {
               },
             }}
             InputProps={{
+              endAdornment: (
+                <InputAdornment position="end">
+                  <IconButton
+                    aria-label={
+                      showPassword ? "Hide password" : "Show password"
+                    }
+                    title={showPassword ? "Hide password" : "Show password"}
+                    edge="end"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setShowPassword(!showPassword)}
+                    sx={{
+                      color: "rgba(255,255,255,0.60)",
+                      "&:hover": { color: "rgba(255,255,255,0.92)" },
+                    }}
+                  >
+                    {showPassword ? <VisibilityOffIcon /> : <VisibilityIcon />}
+                  </IconButton>
+                </InputAdornment>
+              ),
               sx: {
                 fontSize: "17px",
                 borderRadius: "18px",

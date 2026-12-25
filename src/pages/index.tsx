@@ -1,9 +1,7 @@
-import { ONTOLOGY_APPS } from "@components/lib/CONSTANTS";
+import { DEFAULT_APP_PATH } from "@components/lib/utils/routes";
 import { useAuth } from "@components/components/context/AuthContext";
 import { useRouter } from "next/router";
 import { useEffect } from "react";
-
-const DEFAULT_APP_ID = ONTOLOGY_APPS[0].id.replaceAll(" ", "_");
 
 const SkillsFutureDefault = () => {
   const router = useRouter();
@@ -14,7 +12,7 @@ const SkillsFutureDefault = () => {
 
     // If user is authenticated, redirect to the app
     if (isAuthenticated) {
-      router.replace(`/${DEFAULT_APP_ID}`);
+      router.replace(DEFAULT_APP_PATH);
     } else {
       // If user is not authenticated, redirect to landing page
       router.replace("/landing");

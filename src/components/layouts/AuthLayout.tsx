@@ -71,7 +71,7 @@ import darkModeLibraryImage from "/public/darkModeLibraryBackground.jpg";
 import lightModeLibraryImage from "/public/lightModeLibraryBackground.png";
 import logoMIT from "/public/MIT-Logo-Dark.png";
 // import { use1AcademyTheme } from "../../context/ThemeContext";
-import ROUTES from "../../lib/utils/routes";
+import ROUTES, { DEFAULT_APP_PATH } from "../../lib/utils/routes";
 import FullPageLogoLoading from "./FullPageLogoLoading";
 import { AppBackground, AuthLayoutActions } from "@components/types/IAuth";
 import { useAuth } from "../context/AuthContext";
@@ -90,13 +90,19 @@ const AuthLayout: FC<Props> = ({ children }) => {
   const router = useRouter();
   const isEqualOrBiggerThanMedium = useMediaQuery("(min-width:600px)");
 
+  const appPath =
+    router.query.from && router.query.from.length > 0
+      ? (router.query.from as string)
+      : DEFAULT_APP_PATH;
+
   const redirectToApp = useCallback(() => {
-    let redirectTo =
-      router.query.from && router.query.from.length > 0
-        ? (router.query.from as string)
-        : ROUTES.home;
-    router.replace(redirectTo);
-  }, [router]);
+    router.replace(appPath);
+  }, [router, appPath]);
+
+  useEffect(() => {
+    if (!router.isReady || !isAuthInitialized) return;
+    router.prefetch(appPath).catch(() => {});
+  }, [router.isReady, isAuthInitialized, appPath]);
 
   useEffect(() => {
     if (isAuthenticated && isAuthInitialized) {

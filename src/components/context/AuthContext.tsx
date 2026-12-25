@@ -20,7 +20,7 @@ The component defines a `handleError` function using the `useCallback` hook, all
 
 #### User Loading
 
-The `loadUser` function asynchronously loads user details, including user data and theme, and updates the state accordingly. It handles scenarios where the user is not found and triggers a logout if necessary.
+The `loadAccount` function reads the signed-in user's token and profile and updates the state. It tries again when a read fails, and in the end sets `accountError`, which the sign-in page shows. `reloadAccount` runs it again.
 
 ### useEffect
 
@@ -42,12 +42,7 @@ To use the authentication context in a component, wrap it with the `AuthProvider
 import { AuthProvider } from './path/to/AppHeader';
 */
 
-import {
-  getAuth,
-  IdTokenResult,
-  onAuthStateChanged,
-  User,
-} from "firebase/auth";
+import { getAuth, onAuthStateChanged, User } from "firebase/auth";
 import { useSnackbar } from "notistack";
 import {
   createContext,
@@ -57,22 +52,21 @@ import {
   useContext,
   useEffect,
   useReducer,
+  useRef,
 } from "react";
 
 import { retrieveAuthenticatedUser } from "@components/lib/firestoreClient/auth";
 import authReducer, { INITIAL_STATE } from "@components/lib/reducers/auth";
-import {
-  AuthActions,
-  AuthState,
-  ErrorOptions,
-  UserRole,
-} from "@components/types/IAuth";
+import { AuthActions, AuthState, ErrorOptions } from "@components/types/IAuth";
 import { development } from "@components/lib/CONSTANTS";
 
-/** Reading the signed-in user's token is tried this many times. */
-const TOKEN_ATTEMPTS = 4;
-/** The wait before the next try, times the number of tries so far. */
-const TOKEN_RETRY_MS = 15_000;
+const RETRY_WAITS_MS = [1_000, 3_000, 8_000];
+const QUOTA_WAITS_MS = [15_000, 30_000, 45_000];
+
+const LOAD_FAILED =
+  "We couldn’t load your account. Check your connection and try again.";
+const NO_PROFILE =
+  "This account has no profile on the platform. Please contact an administrator.";
 
 const AuthStateContext = createContext<AuthState | undefined>(undefined);
 const AuthDispatchContext = createContext<AuthActions | undefined>(undefined);
@@ -108,78 +102,88 @@ const AuthProvider: FC<Props> = ({ children, store }) => {
     [enqueueSnackbar],
   );
 
-  const loadUser = useCallback(
-    async (
-      userId: string,
-      claims: { [key: string]: boolean },
-      emailVerified: boolean,
-    ) => {
-      try {
-        const { user, theme } = await retrieveAuthenticatedUser(userId, claims);
-        if (!user) {
-          handleError({ error: "Can't find user" });
-          return;
-        }
-        if (user) {
+  const latestLoadRef = useRef(0);
+
+  const loadAccount = useCallback(
+    async (user: User) => {
+      latestLoadRef.current += 1;
+      const load = latestLoadRef.current;
+      const isStale = () => latestLoadRef.current !== load;
+      dispatch({ type: "accountLoading" });
+
+      for (let attempt = 0; ; attempt++) {
+        try {
+          // The cached token: Firebase renews it itself before it expires, and
+          // a sign-in already issues a new one. Forcing a refresh on every
+          // page load counts against the project's token quota.
+          const { claims } = await user.getIdTokenResult();
+          if (isStale()) return;
+          // The shared public-link session is read-only guest access, never a real user.
+          if (claims?.publicViewer) {
+            dispatch({ type: "logoutSuccess" });
+            return;
+          }
+          const { user: profile, theme } = await retrieveAuthenticatedUser(
+            user.uid,
+            claims as any,
+          );
+          if (isStale()) return;
+          if (!profile) {
+            handleError({ error: "Can't find user" });
+            dispatch({ type: "accountFailed", payload: NO_PROFILE });
+            return;
+          }
           dispatch({
             type: "loginSuccess",
             payload: {
-              user,
+              user: profile,
               theme,
-              emailVerified,
+              emailVerified: user.emailVerified,
             },
           });
-        } else {
-          dispatch({ type: "logoutSuccess" });
+          return;
+        } catch (error: any) {
+          if (isStale()) return;
+          const waits =
+            error?.code === "auth/quota-exceeded"
+              ? QUOTA_WAITS_MS
+              : RETRY_WAITS_MS;
+          if (attempt >= waits.length) {
+            console.error("Error loading the account:", error);
+            dispatch({ type: "accountFailed", payload: LOAD_FAILED });
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+          if (isStale()) return;
         }
-      } catch (error) {
-        dispatch({ type: "logoutSuccess" });
       }
     },
     [handleError],
   );
 
+  const reloadAccount = useCallback(() => {
+    const user = getAuth().currentUser;
+    if (user) void loadAccount(user);
+    else dispatch({ type: "logoutSuccess" });
+  }, [loadAccount]);
+
   useEffect(() => {
-    const auth = getAuth();
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const signIn = async (user: User, attempt: number) => {
-      let res: IdTokenResult;
-      try {
-        // The cached token: Firebase renews it itself before it expires, and
-        // a sign-in already issues a new one. Forcing a refresh on every
-        // page load counts against the project's token quota.
-        res = await user.getIdTokenResult();
-      } catch (error) {
-        // e.g. auth/quota-exceeded or a network failure: try again later
-        // instead of breaking the page.
-        handleError({ error: String(error), showErrorToast: false });
-        if (attempt < TOKEN_ATTEMPTS)
-          retry = setTimeout(
-            () => signIn(user, attempt + 1),
-            TOKEN_RETRY_MS * attempt,
-          );
-        return;
-      }
-      // The shared public-link session is read-only guest access, never a real user.
-      if (res.claims?.publicViewer) {
-        dispatch({ type: "logoutSuccess" });
-        return;
-      }
-      loadUser(user.uid, res.claims as any, user.emailVerified);
-    };
-    const unsubscriber = onAuthStateChanged(auth, (user) => {
-      clearTimeout(retry);
+    const unsubscriber = onAuthStateChanged(getAuth(), (user) => {
       dispatch({ type: "setIsLoading", payload: false });
-      if (user) void signIn(user, 1);
-      else dispatch({ type: "logoutSuccess" });
+      if (user) {
+        void loadAccount(user);
+      } else {
+        latestLoadRef.current += 1;
+        dispatch({ type: "logoutSuccess" });
+      }
     });
     return () => {
-      clearTimeout(retry);
+      latestLoadRef.current += 1;
       unsubscriber();
     };
-  }, [loadUser, handleError]);
+  }, [loadAccount]);
 
-  const dispatchActions = { dispatch, handleError };
+  const dispatchActions = { dispatch, handleError, reloadAccount };
 
   return (
     <AuthStateContext.Provider value={state}>

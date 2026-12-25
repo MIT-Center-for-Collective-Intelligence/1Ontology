@@ -19,7 +19,8 @@ export const INITIAL_STATE: AuthState = {
     theme: "Dark", // Default theme is set to "Dark"
   },
   isLoading: false,
-  emailVerified: false
+  emailVerified: false,
+  accountError: null,
 };
 
 // Authentication reducer function
@@ -33,6 +34,19 @@ function authReducer(state: AuthState, action: DispatchAuthActions): AuthState {
         user: null,
         isAuthenticated: false,
         isAuthInitialized: true,
+        accountError: null,
+      };
+
+    case "accountLoading":
+      return { ...state, accountError: null };
+
+    case "accountFailed":
+      return {
+        ...state,
+        user: null,
+        isAuthenticated: false,
+        isAuthInitialized: true,
+        accountError: action.payload,
       };
 
     // Handling login success action
@@ -42,6 +56,7 @@ function authReducer(state: AuthState, action: DispatchAuthActions): AuthState {
         ...state,
         ...action.payload,
         isAuthenticated: true,
+        accountError: null,
         settings: {
           theme: action.payload.theme || "Dark", // Default to "Dark" if theme is not provided
         },
