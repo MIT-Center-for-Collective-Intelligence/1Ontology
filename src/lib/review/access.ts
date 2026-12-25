@@ -20,9 +20,24 @@ export const RESTRICTED_ONTOLOGIES: Readonly<
   "final-hierarchy-and-development-copy": AI_SKILLS_TEAM,
 };
 
+export const sanitizeCollectionName = (title: string) => {
+  return (
+    title
+      .trim()
+      .replace(/\s+/g, "_")
+      .replace(/[^a-zA-Z0-9._-]/g, "")
+      .replace(/^[-_.]+/, "")
+      .replace(/[-_.]+$/, "")
+      .slice(0, 512) || "default_collection"
+  );
+};
+
 export const isRestrictedOntology = (appName?: string | null): boolean =>
   typeof appName === "string" &&
-  Object.prototype.hasOwnProperty.call(RESTRICTED_ONTOLOGIES, appName);
+  Object.prototype.hasOwnProperty.call(
+    RESTRICTED_ONTOLOGIES,
+    sanitizeCollectionName(appName),
+  );
 
 /** Whether this account may open the ontology: any account may open one
  * that is not restricted. */
@@ -32,4 +47,6 @@ export const canOpenOntology = (
 ): boolean =>
   !isRestrictedOntology(appName) ||
   (typeof uname === "string" &&
-    RESTRICTED_ONTOLOGIES[appName as string].includes(uname));
+    RESTRICTED_ONTOLOGIES[sanitizeCollectionName(appName as string)].includes(
+      uname,
+    ));

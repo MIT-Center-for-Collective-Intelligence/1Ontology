@@ -5,21 +5,12 @@ import { embeddingFunctionDefault, openai } from "./openaiClient";
 import { db } from "@components/lib/firestoreServer/admin";
 import { LOGS } from "@components/lib/firestoreClient/collections";
 import { getDoerCreate } from "@components/lib/utils/helpers";
-import { isRestrictedOntology } from "@components/lib/review/access";
+import {
+  isRestrictedOntology,
+  sanitizeCollectionName,
+} from "@components/lib/review/access";
 
 const url = `${process.env.CHROMA_PROTOCOL}://${process.env.CHROMA_HOST}:${process.env.CHROMA_PORT}`;
-
-const sanitizeCollectionName = (title: string) => {
-  return (
-    title
-      .trim()
-      .replace(/\s+/g, "_")
-      .replace(/[^a-zA-Z0-9._-]/g, "")
-      .replace(/^[-_.]+/, "")
-      .replace(/[-_.]+$/, "")
-      .slice(0, 512) || "default_collection"
-  );
-};
 
 const cors = Cors({
   origin: "*",
@@ -59,10 +50,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       req.body;
     // Nobody is signed in here: an ontology only some accounts may open is
     // not searched at all.
-    // if (isRestrictedOntology(appName))
-    //   return res
-    //     .status(403)
-    //     .json({ error: "You don't have access to this ontology" });
+    if (isRestrictedOntology(appName))
+      return res
+        .status(403)
+        .json({ error: "You don't have access to this ontology" });
 
     searchAll = false;
     let collectionName = "";
